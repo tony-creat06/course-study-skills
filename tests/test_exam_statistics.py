@@ -113,6 +113,26 @@ class ExamStatisticsTests(unittest.TestCase):
         self.assertEqual({group['kind'] for group in result['year_groups']}, {'real', 'mock', 'practice'})
         self.assertEqual([group['question_count'] for group in result['year_groups']], [2, 2, 2])
 
+    def test_optional_material_provenance_is_validated_and_preserved(self):
+        sha_a = 'a' * 64
+        sha_b = 'b' * 64
+        p1 = dict(paper(), id='p1', material_id='M-exam1', material_sha256=sha_a)
+        result = stats.summarize({'materials': [{'id': 'M-exam2', 'sha256': sha_b}], 'papers': [p1]})
+        self.assertEqual(result['materials'], [
+            {'id': 'M-exam1', 'sha256': sha_a},
+            {'id': 'M-exam2', 'sha256': sha_b},
+        ])
+        bad_conflict = {'materials': [{'id': 'M-exam1', 'sha256': sha_b}], 'papers': [p1]}
+        with self.assertRaisesRegex(ValueError, 'Conflicting sha256'):
+            stats.summarize(bad_conflict)
+        bad_sha = {'materials': [{'id': 'M-exam1', 'sha256': 'not-a-sha'}], 'papers': [paper()]}
+        with self.assertRaisesRegex(ValueError, '64-character'):
+            stats.summarize(bad_sha)
+        # Verify shared exam_provenance helper drives both summarize_exam and delivery checks.
+        self.assertEqual(stats.provenance.__name__, 'exam_provenance')
+        self.assertFalse(stats.provenance.has_json_substance({'materials': [{'id': 'M-exam1', 'sha256': sha_a}], 'papers': []}))
+        self.assertTrue(stats.provenance.has_json_substance(result))
+
     def test_cli_summary_keeps_role_and_stale_write_guards(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
@@ -173,6 +193,36 @@ class ExamCliPathTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(json.loads(destination.read_text(encoding='utf-8'))['papers']), 1)
         self.assertEqual((self.source.read_bytes(), self.source.stat().st_mtime_ns), before)
+
+    def test_zero_question_summary_has_no_provenance_substance_and_protected_mode_enforces_json(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        ep_spec = importlib.util.spec_from_file_location(
+            'exam_prov_check', repo_root / 'skills/study-planner/scripts/exam_provenance.py'
+        )
+        ep = importlib.util.module_from_spec(ep_spec)
+        ep_spec.loader.exec_module(ep)
+        zero_q = {'papers': [{'id': 'p1', 'kind': 'real', 'source': '2024', 'scope_complete': False, 'questions': []}]}
+        summarized = stats.summarize(zero_q)
+        self.assertFalse(ep.has_json_substance(zero_q))
+        self.assertFalse(ep.has_json_substance(summarized))
+
+        with self.assertRaisesRegex(ValueError, 'Duplicate paper id'):
+            stats.summarize({'papers': [
+                {'id': 'p1', 'kind': 'real', 'source': '2024', 'scope_complete': False, 'questions': []},
+                {'id': ' p1 ', 'kind': 'real', 'source': '2024', 'scope_complete': False, 'questions': []},
+            ]})
+        with self.assertRaisesRegex(ValueError, 'JSON object'):
+            stats.summarize([])
+
+        root = self.base / 'course'
+        root.mkdir()
+        bad_cli = subprocess.run(
+            [sys.executable, '-B', str(SCRIPT), '--input', str(self.source),
+             '--root', str(root), '--path', 'exam/brief.md', '--expected', 'absent'],
+            text=True, capture_output=True,
+        )
+        self.assertEqual(bad_cli.returncode, 2)
+        self.assertIn('.json', bad_cli.stderr)
 
 
 if __name__ == '__main__':

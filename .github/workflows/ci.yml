@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: '3.11'
+          - os: ubuntu-latest
+            python-version: '3.12'
+          - os: macos-latest
+            python-version: '3.12'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Show runtime versions
+        run: |
+          python3 --version
+          node --version
+
+      - name: Run full unittest suite
+        run: python3 -B -m unittest discover -s tests -v
+
+      - name: Verify embedded JS behavior tests run with zero skips
+        run: |
+          python3 -B - <<'PY'
+          import sys
+          import unittest
+
+          suite = unittest.defaultTestLoader.loadTestsFromNames([
+              'tests.test_quiz_behavior',
+              'tests.test_frontend_behavior',
+          ])
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful():
+              sys.exit(1)
+          if result.skipped:
+              print('Unexpected skipped JS behavior tests:', result.skipped, file=sys.stderr)
+              sys.exit(1)
+          PY
+
+      - name: Check skill frontmatter and internal Markdown links
+        run: |
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          root = Path('.').resolve()
+          expected_skills = {
+              'study-planner',
+              'course-study',
+              'exam-analysis',
+              'practice-builder',
+              'study-notes',
+          }
+          errors = []
+
+          for skill in sorted(expected_skills):
+              skill_md = root / 'skills' / skill / 'SKILL.md'
+              if not skill_md.is_file():
+                  errors.append(f'Missing {skill_md.relative_to(root)}')
+                  continue
+              text = skill_md.read_text(encoding='utf-8')
+              match = re.match(r'^---\n(.*?)\n---\n', text, re.DOTALL)
+              if not match:
+                  errors.append(f'Missing YAML frontmatter in {skill_md.relative_to(root)}')
+                  continue
+              name_match = re.search(r'^name:\s*(\S+)\s*$', match.group(1), re.MULTILINE)
+              if not name_match or name_match.group(1) != skill:
+                  errors.append(f'Frontmatter name mismatch in {skill_md.relative_to(root)}')
+
+          md_files = [root / 'README.md', *sorted((root / 'skills').rglob('*.md'))]
+          link_re = re.compile(r'!?\[[^\]]*\]\(([^)]+)\)')
+          for md_path in md_files:
+              in_fence = False
+              for lineno, line in enumerate(md_path.read_text(encoding='utf-8').splitlines(), 1):
+                  stripped = line.lstrip()
+                  if stripped.startswith('```') or stripped.startswith('~~~'):
+                      in_fence = not in_fence
+                      continue
+                  if in_fence:
+                      continue
+                  clean_line = re.sub(r'`[^`]+`', '', line)
+                  for raw_target in link_re.findall(clean_line):
+                      target = raw_target.strip().split()[0]
+                      if not target or target.startswith(('#', 'http://', 'https://', 'mailto:', '<')):
+                          continue
+                      rel_part = target.split('#', 1)[0].split('?', 1)[0]
+                      if not rel_part or '<' in rel_part or '>' in rel_part:
+                          continue
+                      resolved = (md_path.parent / rel_part).resolve()
+                      if not resolved.exists():
+                          errors.append(f'{md_path.relative_to(root)}:{lineno}: broken link -> {raw_target}')
+
+          if errors:
+              for err in errors:
+                  print(err, file=sys.stderr)
+              sys.exit(1)
+          print(f'Verified {len(expected_skills)} skills and {len(md_files)} Markdown files.')
+          PY

@@ -115,10 +115,14 @@ class Registry:
         return result
 
     def fragment(self, value, section_id, field):
+        lbl = (str(section_id) + '.' + field) if section_id else field
+        forbid_links = (field == 'quiz_option_html')
         wrapper = parse_fragment(value)
         if not any(local_tag(node.tag) in {'note-equation', 'note-ref'} for node in wrapper.iter()):
             # Keep the exact legacy sanitizer output when there is no placeholder.
-            return self.safe_fragment(value, self.base)
+            return self.safe_fragment(value, self.base, label=lbl, forbid_links=forbid_links)
+        if forbid_links:
+            raise ValueError('Note references cannot be placed inside clickable quiz option buttons (' + lbl + ')')
         replacements = {}
 
         def replace_children(parent, ancestors):
@@ -172,7 +176,7 @@ class Registry:
                     parent.text = (parent.text or '') + token + tail
 
         replace_children(wrapper, [])
-        rendered = self.safe_fragment(serialize_fragment(wrapper), self.base)
+        rendered = self.safe_fragment(serialize_fragment(wrapper), self.base, label=lbl, forbid_links=forbid_links)
         for token, html in replacements.items():
             if rendered.count(token) != 1:
                 raise ValueError('Reference placeholder did not survive strict fragment validation')

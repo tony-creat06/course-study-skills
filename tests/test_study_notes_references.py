@@ -29,7 +29,7 @@ def draft():
 
 class References(unittest.TestCase):
     def render(self, data):
-        return notes.render(data, Path('/private/tmp'))
+        return notes.render(data, Path(tempfile.gettempdir()))
 
     def test_valid_and_deterministic(self):
         data = draft()

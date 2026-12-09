@@ -641,6 +641,40 @@ class CourseFilesTests(unittest.TestCase):
         self.assertEqual(len(out['remaining_items']), 1)
         self.assertIn('disk error', proc.stderr)
 
+    def test_cli_import_batch_first_file_pending_failure_outputs_full_recovery_report(self):
+        f1 = self.write('first1.pdf', b'First one', external=True)
+        f2 = self.write('first2.pdf', b'First two', external=True)
+        item1, item2 = self.item(f1, 'lectures'), self.item(f2, 'exercises')
+        payload = json.dumps([item1, item2])
+        code = '\n'.join([
+            'import sys',
+            'from unittest.mock import patch',
+            'sys.path.insert(0, ' + repr(str(SCRIPT.parent)) + ')',
+            'import course_files',
+            'def fail_first_after_journal(root, plan):',
+            '    course_files.course_moves._write_plan(root, plan)',
+            '    raise OSError("first item interrupted after journal")',
+            'with patch.object(course_files.course_moves, "start_move", side_effect=fail_first_after_journal):',
+            '    course_files.main()',
+        ])
+        proc = subprocess.run(
+            [sys.executable, '-B', '-c', code, 'import-batch',
+             '--root', str(self.root), '--items-json', '-', '--expected', self.version()],
+            input=payload, capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn('first item interrupted after journal', proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual(out['completed_count'], 0)
+        self.assertTrue(out['pending_move_recovery'])
+        self.assertEqual(out['remaining_after_finish'], [item2])
+        self.assertEqual(out['remaining_after_abort'], [item1, item2])
+        # Recovering with abort and retrying remaining_after_abort cleanly imports both items.
+        files.recover_moves(self.root, 'abort')
+        res = files.import_materials_batch(self.root, out['remaining_after_abort'], self.version())
+        self.assertEqual(res['count'], 2)
+        self.assertFalse(f1.exists() or f2.exists())
+
     def test_import_batch_same_filename_different_bytes_in_one_batch(self):
         f1 = self.write('dir1/notes.pdf', b'Version A', external=True)
         f2 = self.write('dir2/notes.pdf', b'Version B', external=True)
@@ -686,6 +720,542 @@ class CourseFilesTests(unittest.TestCase):
         self.assertEqual(ctx.exception.report['remaining_after_finish'], [])
         self.assertIn('no retry needed', ctx.exception.report['recovery_hint'])
         files.recover_moves(self.root, 'finish')
+
+    def test_index_renders_top_resume_card_from_current_md_without_leaking_solutions(self):
+        files.records.write_record(self.root, 'lessons/L02.md', 'main', 'absent', '# Lesson 2\nOscillations.\n')
+        files.records.write_record(self.root, 'quizzes/Q01.html', 'questions', 'absent', '<!doctype html><html><body>Quiz 1</body></html>')
+        files.records.write_record(self.root, 'practice/P01.md', 'main', 'absent', '# P01\nNeeds sign check.\n')
+        files.records.write_record(self.root, 'questions/solutions/P01.md', 'questions', 'absent', '# Secret Solution\nAnswer = 42.\n')
+        files.records.write_record(
+            self.root,
+            'current.md',
+            'main',
+            'absent',
+            '# 课程断点\n\n'
+            '## 当前生效讲法约束\n'
+            '- [常驻] 禁用“显然/易得”\n\n'
+            '## 当前位置\n'
+            '- 已讲完第 2 课阻尼振动（见 lessons/L02.md）\n\n'
+            '## 下一步\n'
+            '- 先做 [第 1 单元自测](quizzes/Q01.html)，再复查 practice/P01.md 的负号卡点（勿直接泄露 questions/solutions/P01.md）\n',
+        )
+        files.build_indexes(self.root, self.version(), self.targets(), show_solutions=False)
+        html = (self.root / 'index.html').read_text(encoding='utf-8')
+        md = (self.root / 'index.md').read_text(encoding='utf-8')
+
+        self.assertIn('<section class="resume-card"', html)
+        self.assertLess(html.index('<section class="resume-card"'), html.index('<div class="sections-grid">'))
+        self.assertIn('已讲完第 2 课阻尼振动', html)
+        self.assertIn('先做 第 1 单元自测', html)
+        self.assertNotIn('禁用“显然/易得”', html)
+        # Next-step link quizzes/Q01.html takes #1 primary CTA priority, followed by practice/P01.md & lessons/L02.md.
+        self.assertIn('class="resume-cta" href="quizzes/Q01.html"', html)
+        self.assertIn('href="practice/P01.md"', html)
+        self.assertIn('href="lessons/L02.md"', html)
+        self.assertIn('href="current.md"', html)
+        self.assertNotIn('href="questions/solutions/P01.md"', html)
+
+        self.assertIn('## 续学断点', md)
+        self.assertLess(md.index('## 续学断点'), md.index('## 资料分类'))
+        self.assertIn('[交互测验 · Q01.html](quizzes/Q01.html)', md)
+        self.assertNotIn('(questions/solutions/P01.md)', md)
+
+    def test_index_resume_card_handles_indented_next_step_and_next_mainline_without_promoting_completed_practice(self):
+        # Fixture A (indented sub-bullet under "下次最优一步：" and "当前所在单元：", no next-step target file).
+        files.records.write_record(self.root, 'lessons/L02.md', 'main', 'absent', '# L02\nContent.\n')
+        files.records.write_record(
+            self.root, 'current.md', 'main', 'absent',
+            '# 当前学习断点 · SYNTH-A\n\n'
+            '- **当前所在单元**：`C02`（拉格朗日推导）→ 停在 `L02` §3–§4\n'
+            '- **本轮已完成产物**：\n'
+            '  - 课堂记录：`lessons/L02.md`\n'
+            '- **下次最优一步**：\n'
+            '  - 确认看懂 §3 与 §4 后，再按慢动作展开 §5 循环坐标。\n',
+        )
+        files.build_indexes(self.root, self.version(), self.targets())
+        html_a = (self.root / 'index.html').read_text(encoding='utf-8')
+        self.assertIn('拉格朗日推导', html_a)
+        self.assertIn('今天先做什么', html_a)
+        self.assertIn('确认看懂 §3 与 §4 后，再按慢动作展开 §5 循环坐标。', html_a)
+        # Current lesson L02.md exists on disk, so it becomes the primary CTA with an honest current-lesson label.
+        self.assertIn('class="resume-cta" href="lessons/L02.md">继续当前课节 · L02.md</a>', html_a)
+        self.assertIn('href="current.md">完整断点 current.md</a>', html_a)
+
+        # Fixture B ("下一主线：" inline label + completed historical practice link must NOT hijack primary CTA).
+        files.records.write_record(self.root, 'practice/L02-P01.md', 'main', 'absent', '# Completed P01\nDone.\n')
+        files.records.write_record(
+            self.root, 'current.md', 'main', files.records.read_record(self.root, 'current.md')['sha256'],
+            '# 当前检查点\n\n'
+            '- SYNTH-B，C01尚未结束。L02-P01首答正确完成，原答见 practice/L02-P01.md。\n'
+            '- 下一主线：补Lorentz力、Biot-Savart与Maxwell回顾，再结束C01并接C02。\n',
+        )
+        targets_b = {p: files.records.read_record(self.root, p)['sha256'] for p in files.INDEX_PATHS}
+        files.build_indexes(self.root, self.version(), targets_b)
+        html_b = (self.root / 'index.html').read_text(encoding='utf-8')
+        self.assertIn('今天先做什么', html_b)
+        self.assertIn('补Lorentz力、Biot-Savart与Maxwell回顾，再结束C01并接C02。', html_b)
+        self.assertIn('class="resume-cta" href="current.md">查看完整断点 current.md</a>', html_b)
+        self.assertNotIn('class="resume-cta" href="practice/L02-P01.md"', html_b)
+
+    def test_resume_summary_preserves_skill_names_and_supports_unicode_and_sentence_period(self):
+        files.records.write_record(self.root, 'notes/总览.html', 'notes', 'absent', '<!doctype html><html><body>总览</body></html>')
+        files.records.write_record(self.root, 'lessons/L01.md', 'main', 'absent', '# L01\nIntro.\n')
+        files.records.write_record(
+            self.root, 'current.md', 'main', 'absent',
+            '# 当前断点\n\n'
+            '- 当前所在单元：已学完 $E=mc^2$ 推导，见 lessons/L01.md.\n'
+            '- 下一步：先用 $course-study 补讲推导（预算 $10 到 $20），再回 $study-planner 打开 notes/总览.html。\n',
+        )
+        res = files._extract_resume_summary(self.root)
+        self.assertIn('〔公式见课节〕', res['where'])
+        self.assertIn('$course-study', res['next_step'])
+        self.assertIn('$study-planner', res['next_step'])
+        self.assertIn('$10', res['next_step'])
+        self.assertIn('$20', res['next_step'])
+        self.assertTrue(any('总览.html' in lbl for lbl, _ in res['next_links']), res['next_links'])
+        self.assertTrue(any('L01.md' in lbl for lbl, _ in res['where_links']), res['where_links'])
+
+    def test_register_readonly_material_indexes_in_place_without_touching_external_dir(self):
+        ext_dir = self.base / 'ExternalReadOnly'
+        ext_dir.mkdir()
+        exam_pdf = ext_dir / '2024_exam.pdf'
+        exam_pdf.write_bytes(b'%PDF-1.4 fake exam bytes')
+        ro_root = self.base / 'ReadOnlyCourse' / '学习产出'
+        init_res = files.init_course(ro_root, ext_dir, 'RO-101', materials_access='read_only')
+        self.assertEqual(init_res['materials_access'], 'read_only')
+        self.assertEqual(sorted(p.name for p in ext_dir.iterdir()), ['2024_exam.pdf'])
+
+        _, sha = files.registry(ro_root)
+        reg_res = files.register_readonly_material(ro_root, {
+            'path': str(exam_pdf),
+            'sha256': files.sha_file(exam_pdf),
+            'category': 'exams',
+            'chapters': [{'chapter': 'C01', 'locator': 'Q1-Q3'}],
+            'inspection': '已核对 2024 试卷首页与题号',
+        }, sha)
+        self.assertEqual(reg_res['mode'], 'reference')
+        self.assertEqual(reg_res['path'], str(exam_pdf))
+        self.assertEqual(sorted(p.name for p in ext_dir.iterdir()), ['2024_exam.pdf'])
+        data, sha2 = files.registry(ro_root)
+        self.assertEqual(len(data['entries']), 1)
+        self.assertEqual(data['entries'][0]['import_mode'], 'reference')
+        targets = {p: 'absent' for p in files.INDEX_PATHS}
+        files.build_indexes(ro_root, sha2, targets)
+        self.assertIn('2024_exam.pdf', (ro_root / 'materials-index.md').read_text(encoding='utf-8'))
+
+    def test_copied_manifest_with_explicit_writable_reverts_to_readonly_until_authorized_for_new_root(self):
+        orig_home = self.base / 'OrigCourse'
+        orig_root = orig_home / '学习产出'
+        orig_mats = orig_home / '资料'
+        orig_mats.mkdir(parents=True)
+        files.init_course(orig_root, orig_mats, 'ORIG-101', materials_access='writable', course_home=orig_home)
+        orig_manifest = json.loads((orig_root / 'materials.json').read_text(encoding='utf-8'))
+        self.assertEqual(orig_manifest['authorized_record_root'], str(orig_root))
+        inbox_file = orig_mats / 'inbox' / 'new_lec.pdf'
+        inbox_file.write_bytes(b'Original course inbox file')
+
+        # Copy manifest (both with authorized_record_root and legacy stripped) into a separate trial root.
+        for label, strip_auth in (('bound', False), ('legacy_unbound', True)):
+            with self.subTest(variant=label):
+                trial_home = self.base / f'Trial-{label}'
+                trial_root = trial_home / '学习产出'
+                trial_root.mkdir(parents=True)
+                copied = dict(orig_manifest)
+                if strip_auth:
+                    copied.pop('authorized_record_root', None)
+                (trial_root / 'materials.json').write_text(json.dumps(copied, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+                reg, sha = files.registry(trial_root)
+                self.assertTrue(files.is_readonly_materials(reg, record_root=trial_root))
+                self.assertTrue(files.is_readonly_materials(reg, course_home=trial_home, record_root=trial_root))
+                reinit = files.init_course(trial_root, orig_mats, 'ORIG-101')
+                self.assertEqual(reinit['materials_access'], 'read_only')
+                self.assertIsNone(reinit['inbox'])
+                with self.assertRaisesRegex(ValueError, 'read-only'):
+                    files.import_material(trial_root, {
+                        'path': str(inbox_file), 'sha256': files.sha_file(inbox_file),
+                        'category': 'lectures', 'chapters': [{'chapter': 'C01', 'locator': 'p1'}], 'inspection': 'trial',
+                    }, sha)
+                self.assertTrue(inbox_file.exists())
+
+                # Explicit set_materials_access binds authorized_record_root to trial_root.
+                migrated = files.set_materials_access(trial_root, 'writable', sha)
+                self.assertEqual(migrated['materials_access'], 'writable')
+                reg2, _ = files.registry(trial_root)
+                self.assertEqual(reg2['authorized_record_root'], str(trial_root))
+                self.assertFalse(files.is_readonly_materials(reg2, record_root=trial_root))
+
+    def test_study_cues_filter_done_revisits_and_nonformal_dates_and_index_embeds_live_countdown(self):
+        import base64
+        import hashlib
+        import re
+        files.records.write_record(
+            self.root, 'course.md', 'main', 'absent',
+            '# 课程档案\n\n'
+            '```markdown\n- 期末考试：2028-01-01\n```\n'
+            '- 示例说明：例如期中考试：2028-03-03，参考 `期末考试：2028-02-02` 格式。\n'
+            '- 本讲分析 2024-05-10 历年真题 exam paper。\n'
+            '- 期末考试：2029-06-20\n'
+            '- 期中考试：2029-05-10\n',
+        )
+        files.records.write_record(
+            self.root, 'current.md', 'main', 'absent',
+            '# 当前学习断点\n\n'
+            '- 当前停在：第 1 章\n'
+            '- 下一步：复习推导\n'
+            '- 待回访：独立默写欧拉-拉格朗日方程\n\n'
+            '## 待回访\n'
+            '- [x] 已完成旧回访项\n'
+            '- [X] 另一个已勾选回访项\n'
+            '- ~~划掉的旧回访项~~\n'
+            '- ✅ 已通过项\n'
+            '- 哈密顿量定义（已回访）\n'
+            '- [ ] 衰变常数与半衰期区分\n',
+        )
+        cues = files.extract_study_cues(self.root)
+        self.assertEqual(cues['revisit_items'], ['独立默写欧拉-拉格朗日方程', '衰变常数与半衰期区分'])
+        self.assertEqual([e['date'] for e in cues['exam_dates']], ['2029-05-10', '2029-06-20'])
+
+        files.build_indexes(self.root, self.version(), self.targets())
+        html = (self.root / 'index.html').read_text(encoding='utf-8')
+        md = (self.root / 'index.md').read_text(encoding='utf-8')
+        self.assertIn('data-exam-date="2029-05-10"', html)
+        self.assertIn('data-exam-countdown', html)
+        self.assertIn('截至 ', md)
+        self.assertNotIn('2028-01-01', html)
+        self.assertNotIn('已完成旧回访项', html)
+        from html import unescape as html_unescape
+        m_script = re.search(r'<script>(.*?)</script>', html, re.DOTALL)
+        self.assertIsNotNone(m_script)
+        expected_hash = base64.b64encode(hashlib.sha256(m_script.group(1).encode('utf-8')).digest()).decode()
+        self.assertIn(f"script-src 'sha256-{expected_hash}'", html_unescape(html))
+
+    def test_tentative_cancelled_exam_dates_ignored_and_revisit_section_excludes_exam_dates_and_honors_status(self):
+        files.records.write_record(
+            self.root, 'course.md', 'main', 'absent',
+            '# 课程档案\n\n'
+            '- 期末日期：待定，可能是 2029-06-20\n'
+            '- 期中日期：2029-05-10（已取消）\n'
+            '- 补考日期：~~2029-07-01~~\n'
+            '- 期末考试日期：2029-06-25\n',
+        )
+        files.records.write_record(
+            self.root, 'current.md', 'main', 'absent',
+            '# 当前学习断点\n\n'
+            '- 当前停在：第 2 章\n'
+            '- 下一步：整理习题\n\n'
+            '## 待回访\n'
+            '- 期末考试：2029-06-25\n'
+            '- [已完成] 已掌握的旧推导\n'
+            '- 量子隧穿（状态：已完成）\n'
+            '- status: done | 已关闭项\n'
+            '- [待回访] 哈密顿正则方程推导\n'
+            '- 状态：待回访 | 角动量对易关系\n',
+        )
+        cues = files.extract_study_cues(self.root)
+        self.assertEqual([e['date'] for e in cues['exam_dates']], ['2029-06-25'])
+        self.assertTrue(cues['exam_dates'][0]['confirmed'])
+        self.assertEqual(cues['revisit_items'], ['哈密顿正则方程推导', '角动量对易关系'])
+        self.assertEqual(
+            cues['revisit_entries'],
+            [{'text': '哈密顿正则方程推导', 'status': 'pending'}, {'text': '角动量对易关系', 'status': 'pending'}],
+        )
+
+    def test_important_dates_excludes_non_exam_deadlines_and_current_overrides_cancelled_or_rescheduled_course_dates(self):
+        # 1) Non-exam deadlines under ## 重要日期 / ## Important Dates MUST NOT be treated as exam dates,
+        #    while actual exam lines inside the same section ARE extracted.
+        files.records.write_record(
+            self.root, 'course.md', 'main', 'absent',
+            '# 课程档案\n\n'
+            '## 重要日期\n'
+            '- 作业 1 截止：2029-04-15\n'
+            '- 实验报告提交：2029-04-22\n'
+            '- 期中考试：2029-05-10\n\n'
+            '## Important Dates\n'
+            '- Homework 2 due: 2029-04-28\n'
+            '- Project deadline: 2029-05-01\n'
+            '- Final exam: 2029-06-20\n',
+        )
+        files.records.write_record(
+            self.root, 'current.md', 'main', 'absent',
+            '# 当前断点\n\n'
+            '- 下一步：期中考试可能考欧拉-拉格朗日方程。\n'
+            '- 备注：如果期末考试推迟，再调整复习顺序。\n',
+        )
+        cues_base = files.extract_study_cues(self.root)
+        self.assertEqual([e['date'] for e in cues_base['exam_dates']], ['2029-05-10', '2029-06-20'])
+
+        # 2) current.md cancels midterm WITHOUT repeating the old date (even when replaced by coursework)
+        #    -> suppresses course.md midterm while keeping final intact!
+        cur_sha = files.records.read_record(self.root, 'current.md')['sha256']
+        files.records.write_record(
+            self.root, 'current.md', 'main', cur_sha,
+            '# 当前断点\n\n'
+            '- 期中考试已取消，改为课程论文\n',
+        )
+        cues_cancel = files.extract_study_cues(self.root)
+        self.assertEqual([e['date'] for e in cues_cancel['exam_dates']], ['2029-06-20'])
+
+        # 3) current.md cancels midterm WITH explicit date (and cancels final via formal TBD) -> no countdown on index.html!
+        cur_sha = files.records.read_record(self.root, 'current.md')['sha256']
+        files.records.write_record(
+            self.root, 'current.md', 'main', cur_sha,
+            '# 当前断点\n\n'
+            '- 当前停在：第 2 章\n'
+            '- 下一步：整理推导\n\n'
+            '## 考试日期\n'
+            '- 期中日期：2029-05-10（已取消）\n'
+            '- 期末考试：待定\n',
+        )
+        cues_none = files.extract_study_cues(self.root)
+        self.assertEqual(cues_none['exam_dates'], [])
+        files.build_indexes(self.root, self.version(), self.targets())
+        html_none = (self.root / 'index.html').read_text(encoding='utf-8')
+        self.assertNotIn('data-exam-countdown', html_none)
+        self.assertNotIn('data-exam-date', html_none)
+        self.assertNotIn('考试倒计时', html_none)
+        self.assertNotIn('2029-05-10', html_none)
+        self.assertNotIn('2029-06-20', html_none)
+
+        # 4) current.md reschedules midterm to a new confirmed date -> replaces course.md midterm while keeping final.
+        cur_sha = files.records.read_record(self.root, 'current.md')['sha256']
+        files.records.write_record(
+            self.root, 'current.md', 'main', cur_sha,
+            '# 当前断点\n\n'
+            '- 期中考试：2029-05-18\n',
+        )
+        cues_new = files.extract_study_cues(self.root)
+        self.assertEqual([e['date'] for e in cues_new['exam_dates']], ['2029-05-18', '2029-06-20'])
+
+    def test_same_file_exam_cancellation_and_confirmed_reschedule_merge_chronologically(self):
+        # 1) Within the SAME current.md, listing an exam date first and cancelling it later removes it from countdown!
+        files.records.write_record(
+            self.root, 'current.md', 'main', 'absent',
+            '# 当前断点\n\n'
+            '- 当前停在：第 3 章\n'
+            '- 下一步：巩固推导\n\n'
+            '## 考试日期\n'
+            '- 期中考试：2029-02-20\n'
+            '- 期末考试：2029-06-20\n'
+            '- 2029-02-20 已取消\n',
+        )
+        cues1 = files.extract_study_cues(self.root)
+        self.assertEqual([e['date'] for e in cues1['exam_dates']], ['2029-06-20'])
+
+        # 2) Same-line confirmed reschedule ("原 2029-02-20，已确认改至 2029-03-01", Chinese year-month-day,
+        #    and English "rescheduled from ... to ...") drops the old date and keeps the confirmed new date!
+        cur_sha = files.records.read_record(self.root, 'current.md')['sha256']
+        files.records.write_record(
+            self.root, 'current.md', 'main', cur_sha,
+            '# 当前断点\n\n'
+            '- 期中考试：原 2029-02-20，已确认改至 2029-03-01\n'
+            '- 期末考试：原 2029年6月20日，已确认改至 2029年6月28日\n'
+            '- Resit exam: rescheduled from 2029-08-10 to 2029-08-20\n',
+        )
+        cues2 = files.extract_study_cues(self.root)
+        self.assertEqual([e['date'] for e in cues2['exam_dates']], ['2029-03-01', '2029-06-28', '2029-08-20'])
+        files.build_indexes(self.root, self.version(), self.targets())
+        html2 = (self.root / 'index.html').read_text(encoding='utf-8')
+        self.assertIn('data-exam-date="2029-03-01"', html2)
+        self.assertNotIn('data-exam-date="2029-02-20"', html2)
+
+        # 3) Tentative reschedule ("拟改至 ... 待确认") MUST drop old date AND refuse to confirm the tentative new date!
+        cur_sha = files.records.read_record(self.root, 'current.md')['sha256']
+        files.records.write_record(
+            self.root, 'current.md', 'main', cur_sha,
+            '# 当前断点\n\n'
+            '- 期中考试：2029-02-20\n'
+            '- 期中考试：原 2029-02-20，拟改至 2029-03-01（待确认）\n',
+        )
+        cues3 = files.extract_study_cues(self.root)
+        self.assertEqual(cues3['exam_dates'], [])
+
+        # 4) Year anchored on old date + month/day on new date ("原暂定 2029-02-20，现已确认改至 3 月 1 日") works cleanly.
+        cur_sha = files.records.read_record(self.root, 'current.md')['sha256']
+        files.records.write_record(
+            self.root, 'current.md', 'main', cur_sha,
+            '# 当前断点\n\n'
+            '- 期中考试：原暂定 2029-02-20，现已确认改至 3 月 1 日\n',
+        )
+        cues4 = files.extract_study_cues(self.root)
+        self.assertEqual([e['date'] for e in cues4['exam_dates']], ['2029-03-01'])
+
+    def test_exam_dates_ignore_adjacent_qa_and_negations_and_isolate_same_day_numbered_exams(self):
+        # 1) Adjacent non-exam events ("期末考试答疑改期", "Final exam review session") and negated
+        #    reschedule/cancellation ("期末考试不会改期", "Final exam will not be rescheduled") MUST NOT touch exam dates!
+        files.records.write_record(
+            self.root, 'course.md', 'main', 'absent',
+            '# 课程档案\n\n'
+            '- 期末考试：2029-06-20\n',
+        )
+        files.records.write_record(
+            self.root, 'current.md', 'main', 'absent',
+            '# 当前断点\n\n'
+            '- 期末考试答疑改期至 2029-06-18\n'
+            '- 期末考试答疑已取消\n'
+            '- Final exam review session rescheduled from 2029-06-15 to 2029-06-17\n'
+            '- 期末考试不会改期\n'
+            '- 期末考试未取消，照常进行\n'
+            '- Final exam will not be rescheduled\n',
+        )
+        cues_safe = files.extract_study_cues(self.root)
+        self.assertEqual([e['date'] for e in cues_safe['exam_dates']], ['2029-06-20'])
+
+        # 2) Two differently-numbered exams on the SAME day: cancelling or rescheduling exam 1
+        #    MUST preserve exam 2 on the same date!
+        course_sha = files.records.read_record(self.root, 'course.md')['sha256']
+        files.records.write_record(
+            self.root, 'course.md', 'main', course_sha,
+            '# 课程档案\n\n'
+            '- 期中考试 1：2029-05-10\n'
+            '- 期中考试 2：2029-05-10\n'
+            '- 考试 1：2029-06-10\n'
+            '- 考试 2：2029-06-10\n',
+        )
+        cur_sha = files.records.read_record(self.root, 'current.md')['sha256']
+        files.records.write_record(
+            self.root, 'current.md', 'main', cur_sha,
+            '# 当前断点\n\n'
+            '- 期中考试 1：2029-05-10（已取消）\n'
+            '- 期中考试 2 答疑改期至 2029-05-08\n'
+            '- 考试 1：原 2029-06-10，已确认改至 2029-06-12\n',
+        )
+        cues_iso = files.extract_study_cues(self.root)
+        self.assertEqual([e['date'] for e in cues_iso['exam_dates']], ['2029-05-10', '2029-06-10', '2029-06-12'])
+        self.assertTrue(any('期中考试 2' in e['context'] for e in cues_iso['exam_dates']), cues_iso['exam_dates'])
+        self.assertFalse(any('期中考试 1' in e['context'] for e in cues_iso['exam_dates']), cues_iso['exam_dates'])
+        self.assertTrue(any('考试 2' in e['context'] and e['date'] == '2029-06-10' for e in cues_iso['exam_dates']), cues_iso['exam_dates'])
+        self.assertTrue(any('考试 1' in e['context'] and e['date'] == '2029-06-12' for e in cues_iso['exam_dates']), cues_iso['exam_dates'])
+
+    def test_negated_target_date_not_confirmed_and_legacy_resume_links_and_revisit_plans_extracted(self):
+        # 1) "不会改至 2027-03-01，仍为 2027-02-20" MUST confirm ONLY 2027-02-20, NEVER 2027-03-01!
+        #    Alternative-date free text ("2027-05-01 或 2027-05-08") stays unconfirmed.
+        files.records.write_record(
+            self.root, 'current.md', 'main', 'absent',
+            '# 当前断点\n\n'
+            '- 期末考试：不会改至 2027-03-01，仍为 2027-02-20\n'
+            '- 期中考试：2027-05-01 或 2027-05-08\n'
+            '- 当前停在：C01 电磁感应（停在 L02 §3）\n'
+            '- 下一步：先回看 C01 笔记完成剩余推导，再试做 P01。\n'
+            '- 章末回访：\n'
+            '  - C01 结束后用一道新题复验法拉第定律正负号判断\n',
+        )
+        files.records.write_record(self.root, 'notes/chapters/C01.html', 'notes', 'absent', '<!doctype html><html><body><section id="topic-faraday">C01</section></body></html>')
+        files.records.write_record(self.root, 'lessons/L02.md', 'main', 'absent', '# L02\nContent.\n')
+        files.records.write_record(self.root, 'questions/prompts/P01.md', 'questions', 'absent', '# P01\nPrompt.\n')
+
+        cues = files.extract_study_cues(self.root)
+        self.assertEqual([e['date'] for e in cues['exam_dates']], ['2027-02-20'])
+        self.assertEqual([e['date'] for e in cues['unconfirmed_exam_dates']], ['2027-05-01', '2027-05-08'])
+        self.assertEqual(cues['revisit_items'], ['C01 结束后用一道新题复验法拉第定律正负号判断'])
+
+        resume = files._extract_resume_summary(self.root)
+        self.assertEqual(resume['next_links'], [('回看 C01 笔记', 'notes/chapters/C01.html'), ('练习题 · P01.md', 'questions/prompts/P01.md')])
+        self.assertEqual(resume['where_links'], [('继续当前课节 · L02.md', 'lessons/L02.md')])
+
+        # 2) Explicit anchored Markdown link in 续学链接 preserves both readable label and #fragment when valid!
+        cur_sha = files.records.read_record(self.root, 'current.md')['sha256']
+        files.records.write_record(
+            self.root, 'current.md', 'main', cur_sha,
+            '# 当前断点\n\n'
+            '- 当前停在：C01 §3\n'
+            '- 下一步：展开法拉第定律符号约定\n'
+            '- 续学链接：[§4 法拉第定律符号约定](notes/chapters/C01.html#topic-faraday)\n'
+            '- 待回访：无\n',
+        )
+        resume_anchored = files._extract_resume_summary(self.root)
+        self.assertEqual(resume_anchored['next_links'], [('§4 法拉第定律符号约定', 'notes/chapters/C01.html#topic-faraday')])
+        self.assertEqual(resume_anchored['broken_anchors'], [])
+        self.assertEqual(resume_anchored['revisit_items'], [])
+        files.build_indexes(self.root, self.version(), self.targets())
+        html = (self.root / 'index.html').read_text(encoding='utf-8')
+        self.assertIn('class="resume-cta" href="notes/chapters/C01.html#topic-faraday">§4 法拉第定律符号约定</a>', html)
+
+        # 3) If the anchor is later removed from C01.html, index rebuild MUST fall back to an honest chapter landing page!
+        c01_sha = files.records.read_record(self.root, 'notes/chapters/C01.html')['sha256']
+        files.records.write_record(self.root, 'notes/chapters/C01.html', 'notes', c01_sha, '<!doctype html><html><body><section id="other">Updated C01</section></body></html>')
+        targets2 = {p: files.records.read_record(self.root, p)['sha256'] for p in files.INDEX_PATHS}
+        files.build_indexes(self.root, self.version(), targets2)
+        html_broken = (self.root / 'index.html').read_text(encoding='utf-8')
+        self.assertIn('class="resume-cta" href="notes/chapters/C01.html">章笔记首页 · C01.html</a>', html_broken)
+        self.assertNotIn('href="notes/chapters/C01.html#topic-faraday"', html_broken)
+        self.assertNotIn('>§4 法拉第定律符号约定</a>', html_broken)
+        self.assertIn('data-broken-resume-anchors', html_broken)
+
+    def test_legacy_phas_revisit_formats_and_backup_or_unconfirmed_exam_dates(self):
+        # 1) Legacy PHAS0049 format: study-plan.md has "## 待回访队列" with 2 items + current lesson L02.md.
+        files.records.write_record(self.root, 'lessons/L02.md', 'main', 'absent', '# L02\nDeepening.\n')
+        files.records.write_record(
+            self.root, 'study-plan.md', 'main', 'absent',
+            '# 学习计划\n\n## 待回访队列\n'
+            '- C01 结束后用新题检验循环动量辨识（待观察）\n'
+            '- 下次课后独立区分约化哈密顿量与机械能\n'
+            '- [x] 已完成旧回访\n',
+        )
+        files.records.write_record(
+            self.root, 'current.md', 'main', 'absent',
+            '# 当前断点\n\n'
+            '- 当前所在单元：C02，停在 L02 §3\n'
+            '- 下一步：深化 L02 的守恒量推导\n',
+        )
+        cues_49 = files.extract_study_cues(self.root)
+        self.assertEqual(len(cues_49['revisit_items']), 2, cues_49['revisit_items'])
+        self.assertIn('C01 结束后用新题检验循环动量辨识', cues_49['revisit_items'][0])
+        files.build_indexes(self.root, self.version(), self.targets())
+        html_49 = (self.root / 'index.html').read_text(encoding='utf-8')
+        self.assertIn('class="resume-cta" href="lessons/L02.md">', html_49)
+        self.assertIn('C01 结束后用新题检验循环动量辨识', html_49)
+
+        # 2) Legacy PHAS0038 format: "- 复习：C01结束时……" + existing C01 chapter notes labeled "回看 C01 笔记".
+        files.records.write_record(self.root, 'notes/chapters/C01.html', 'notes', 'absent', '<!doctype html><html><body>C01</body></html>')
+        plan_sha = files.records.read_record(self.root, 'study-plan.md')['sha256']
+        files.records.write_record(self.root, 'study-plan.md', 'main', plan_sha, '# 学习计划\n\n无待回访项。\n')
+        cur_sha = files.records.read_record(self.root, 'current.md')['sha256']
+        files.records.write_record(
+            self.root, 'current.md', 'main', cur_sha,
+            '# 当前断点\n\n'
+            '- 下一主线：补完剩余内容，再结束 C01 进入 C02。\n'
+            '- 复习：C01结束时用一道新题复验 Lorentz 力与磁场方向\n',
+        )
+        cues_38 = files.extract_study_cues(self.root)
+        self.assertEqual(cues_38['revisit_items'], ['C01结束时用一道新题复验 Lorentz 力与磁场方向'])
+        targets_38 = {p: files.records.read_record(self.root, p)['sha256'] for p in files.INDEX_PATHS}
+        files.build_indexes(self.root, self.version(), targets_38)
+        html_38 = (self.root / 'index.html').read_text(encoding='utf-8')
+        self.assertIn('class="resume-cta" href="notes/chapters/C01.html">回看 C01 笔记</a>', html_38)
+        self.assertIn('C01结束时用一道新题复验 Lorentz 力与磁场方向', html_38)
+
+        # 3) Backup exam date ("2027-02-20，备选 2027-03-01"), alternative dates ("或"), confirmation switch,
+        #    and two truly independent exams.
+        cur_sha = files.records.read_record(self.root, 'current.md')['sha256']
+        files.records.write_record(
+            self.root, 'current.md', 'main', cur_sha,
+            '# 当前断点\n\n'
+            '- 期末考试日期：2027-02-20，备选 2027-03-01。\n',
+        )
+        cues_bak = files.extract_study_cues(self.root)
+        self.assertEqual([e['date'] for e in cues_bak['exam_dates']], ['2027-02-20'])
+        self.assertEqual([e['date'] for e in cues_bak['unconfirmed_exam_dates']], ['2027-03-01'])
+        self.assertEqual(cues_bak['unconfirmed_exam_dates'][0]['status'], 'backup')
+        targets_bak = {p: files.records.read_record(self.root, p)['sha256'] for p in files.INDEX_PATHS}
+        files.build_indexes(self.root, self.version(), targets_bak)
+        html_bak = (self.root / 'index.html').read_text(encoding='utf-8')
+        self.assertIn('data-exam-date="2027-02-20"', html_bak)
+        self.assertNotIn('data-exam-date="2027-03-01"', html_bak)
+        self.assertIn('data-unconfirmed-exam-dates', html_bak)
+        self.assertIn('2027-03-01（备选）', html_bak)
+
+        # Confirming final date later clears old unconfirmed/alternative candidates and switches countdown!
+        cur_sha = files.records.read_record(self.root, 'current.md')['sha256']
+        files.records.write_record(
+            self.root, 'current.md', 'main', cur_sha,
+            '# 当前断点\n\n'
+            '- 期中考试日期：2027-01-15\n'
+            '- 期末考试日期：2027-02-20 或 2027-03-01\n'
+            '- 期末考试日期：2027-03-01\n',
+        )
+        cues_conf = files.extract_study_cues(self.root)
+        self.assertEqual([e['date'] for e in cues_conf['exam_dates']], ['2027-01-15', '2027-03-01'])
+        self.assertEqual(cues_conf['unconfirmed_exam_dates'], [])
 
 
 if __name__ == '__main__':

@@ -17,13 +17,15 @@ body_html直接组成默认可连续阅读的完整正文，不能把核心定�
 
 ## 可选术语与关键公式
 
-v3可选根字段terms、equations；旧v3数据不需补字段，v1/v2仍用原结构。内部JSON由模块从正文和原反馈提取，不要求学生维护索引。先写清正文，再选有查阅价值的术语/符号与反复引用的关键关系，不逐行编号。
+v3可选根字段terms、equations与quiz；旧v3数据不需补字段，v1/v2仍用原结构。内部JSON由模块从正文和原反馈提取，不要求学生维护索引。先写清正文，再选有查阅价值的术语/符号与反复引用的关键关系，不逐行编号。
+
+quiz为可选概念检查题数组（省略时保持完整正文、精简复习、回忆三视图不变）：每项需包含id、section_id、source_refs（与所属section共用来源）、prompt_html、options（2–6项，含id/html/correct/rationale_html，恰1项correct=true；选项`html`内不可放`<note-ref>`或`<a>`链接，以免点链接误交题）、explanation_html及可选hints（1–3条）；用于快速检验概念理解并一键跳回对应正文小节。
 
 terms每项必需id、term_zh、term_en、meaning_html、section_id、source_refs；section_id为解释所在的item.id，source_refs引用实际采用的反馈。可选symbol_html、units_html、conditions_html、aliases。meaning_html是与正文一致的短解释，首次正式定义仍在正文；符号的单位/条件按本模型填写，不能机械补齐或跨上下文合并。
 
 equations每项必需id、title、section_id、source_refs、math_html，可选conditions_html；math_html恰含一个display="block"的MathML公式。把`<note-equation ref="公式ID"/>`放在该section_id的body_html中，恰放一次，作为公式的正文位置；编号由渲染器生成，不在正文手写易失效的编号。需要多个相邻关系时可用一个合法MathML结构表达，但不把整段证明塞成一个编号。
 
-`<note-ref kind="equation" ref="公式ID"/>`或`<note-ref kind="term" ref="术语ID"/>`生成可定位的同页引用；ID必须存在且稳定。标记仅是内部片段语法，成品替换为正常HTML/MathML，不加载外部脚本。引用处写清选用理由；速查表和编号帮助回到解释，不替代核心定义、推导和条件。最终核验所有目标、来源、条件与实际桌面跳转。
+`<note-ref kind="equation" ref="公式ID"/>`或`<note-ref kind="term" ref="术语ID"/>`生成可定位的同页引用；ID必须存在且稳定。标记仅是内部片段语法，成品替换为正常HTML/MathML，不加载外部脚本。正文内点击公式或术语链接会先弹出右下角速览浮层展示公式/条件或术语含义（Esc关闭，亦可一键跳转到原文位置）；当章节包含多节及术语/公式或`related`关联时，精简复习视图会自动派生可折叠的「本章知识脉络图」并支持直接跳转回正文小节。引用处写清选用理由；速查表和编号帮助回到解释，不替代核心定义、推导和条件。最终核验所有目标、来源、条件与实际桌面跳转。
 
 ## 反馈覆盖映射
 
@@ -33,16 +35,19 @@ equations每项必需id、title、section_id、source_refs、math_html，可选c
 
 ## HTML与自足资源
 
-片段采用良构HTML、figure/figcaption及原生MathML：闭合标签、<br/>、&amp;。公式例如`<math><mfrac><mn>1</mn><mi>λ</mi></mfrac></math>`。分数、积分上下限、上下标和指数采用对应的MathML结构（如mfrac、msubsup、msub、msup）；mtext用于文字标签，不把整行公式或文本速记包进mtext冒充已排版公式。不可把数学LaTeX放code/pre绕过排版；复杂公式逐式比对与实际查看。脚本拒绝脚本片段、外部加载及常见裸TeX。正文清楚解释公式和图像，不能只交付符号序列。
+片段采用良构HTML、figure/figcaption及原生MathML Core：闭合标签、<br/>、&amp;。公式例如`<math><mfrac><mn>1</mn><mi>λ</mi></mfrac></math>`。分数、积分上下限、上下标、同位素/张量前后标和指数采用对应的MathML Core结构（如mfrac、msubsup、msub、msup、mmultiscripts/mprescripts/none，避免使用Chromium已移除的mfenced/menclose，括号用`<mrow><mo>(</mo>...<mo>)</mo></mrow>`）；mtext用于文字标签，不把整行公式或文本速记包进mtext冒充已排版公式。不可把数学LaTeX放code/pre绕过排版（代码内的普通转义如`\n`、Windows路径`C:\Users\...`与全大写环境变量`$PATH`不受误伤）；复杂公式逐式比对与实际查看。脚本拒绝脚本片段、外部加载及裸TeX。正文清楚解释公式和图像，不能只交付符号序列。
+
+若在准备草稿时借助 Pandoc 等转换工具将 Markdown/TeX 转为 MathML，提交 `render_notes.py` 前只剥离严格净化器拒绝的非语义外包标签与属性（如 `<semantics>`、`<annotation>`/`<annotation-xml>`、`<mstyle>`、`<colgroup>` 及内联 `style` 属性），完整保留内部的语义 MathML 结构（`<mfrac>`、`<msup>`、`<msub>`、`<msubsup>`、`<msqrt>`、`<mtable>` 等），随后仍须经 `render_notes.py` 预览并在桌面浏览器核验渲染效果。
 
 已核验图像可在内部JSON的img src中保存为PNG/JPEG/WebP的base64 data URL，使JSON移到另一目录后仍可独立重建；正式长期保存优先采用这种自足形式，不能依赖会清理的临时图片路径。每图解码后不超过20 MB，base64须合法且规范，声明MIME须与图片字节签名一致；渲染与发布核验使用同一私有安全助手，拒绝SVG、其他data类型及外部图像URL。旧的JSON相对图路径仍支持：渲染时限制在输入目录内，核对格式/大小并内嵌；这种旧数据仍依赖原图文件，移动时须一并保留并再次渲染核验。格式/签名校验不替代教学图像的内容与显示核验。样式与脚本随Skill安装，生成时完整嵌入HTML；成品不用携带这些资产文件或联网。检索当前整份笔记的中英文正文、名称与别名，不加载外部索引；检索切回完整视图定位正文；回忆任务本身不提前显示答案片段。禁用脚本仍应直接读完整核心正文。
 
 可选lesson_links为title/path数组，path相对notes/，例如lessons/L01.html；用于章节索引。每份HTML独立包含正文，索引链接不是阅读依赖。
 
-课程外预览只新建.html文件；已有文件、链接及其他后缀会被拒绝。重试请换新预览文件名；正式更新使用下方带旧SHA的保存模式：
+课程外预览只新建.html文件；已有文件、链接及其他后缀会被拒绝。重试请换新预览文件名（`--input -` 支持从stdin读入草稿 JSON；跨会话查询已有笔记的精确 HTML 锚点可运行 `--list-anchors <notes/chapters/C01.html或.json>`）；正式更新使用下方带旧SHA的保存模式：
 
 ```text
 python3 <study-notes>/scripts/render_notes.py --input <内部草稿.json> --output <项目测试目录>/preview.html
+python3 <study-notes>/scripts/render_notes.py --list-anchors <课程根目录>/notes/chapters/<章ID>.html
 ```
 
 正式保存时，同一稳定章ID对应JSON与HTML。先在课程外预览并核验内部草稿，再取得实际采用反馈及两份目标的旧SHA。将自足JSON用notes角色带旧SHA保存、回读核对，然后从已保存JSON发布HTML：

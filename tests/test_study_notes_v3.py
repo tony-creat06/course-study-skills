@@ -1,7 +1,9 @@
 """Lecture articles remain complete, source-bound and compatible with old notes."""
 import copy
 from html.parser import HTMLParser
+import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -172,6 +174,137 @@ class LectureNoteTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             notes.publish(root, 'notes/chapters/C02.html', 'absent', self.data, html)
         self.assertFalse((root / 'notes/chapters/C02.html').exists())
+
+    def test_optional_v3_concept_quiz_validates_provenance_math_and_determinism(self):
+        self.assertNotIn('<div class="view-panel" data-panel="quiz"', notes.render(self.data, self.base))
+        self.data['quiz'] = [{
+            'id': 'check-1',
+            'section_id': self.data['items'][0]['id'],
+            'source_refs': self.data['items'][0]['source_refs'],
+            'prompt_html': '<p>参数 <math><mi>λ</mi></math> 的单位是？</p>',
+            'options': [
+                {'id': 'A', 'html': '<p><math><msup><mi mathvariant="normal">s</mi><mrow><mo>−</mo><mn>1</mn></mrow></msup></math></p>', 'correct': True, 'rationale_html': '<p>单位时间的概率。</p>'},
+                {'id': 'B', 'html': '<p><math><mi mathvariant="normal">s</mi></math></p>', 'correct': False, 'rationale_html': '<p>这是时间量纲。</p>'},
+            ],
+            'hints': [{'title': '量纲', 'html': '<p>看指数幂。</p>'}],
+            'explanation_html': '<p>与正文一致。</p>',
+        }]
+        html = notes.render(self.data, self.base)
+        self.assertEqual(html, notes.render(self.data, self.base))
+        self.assertIn('data-view-choice="quiz"', html)
+        self.assertIn('data-panel="quiz" hidden', html)
+        self.assertIn('回到正文核对', html)
+        parsed = Page(html)
+        self.assertEqual(parsed.externals, [])
+
+        bad_section = copy.deepcopy(self.data)
+        bad_section['quiz'][0]['section_id'] = 'missing'
+        with self.assertRaises(ValueError):
+            notes.render(bad_section, self.base)
+
+        bad_tex = copy.deepcopy(self.data)
+        bad_tex['quiz'][0]['prompt_html'] = r'<p>\lambda</p>'
+        with self.assertRaises(ValueError):
+            notes.render(bad_tex, self.base)
+
+        bad_two = copy.deepcopy(self.data)
+        bad_two['quiz'][0]['options'][1]['correct'] = True
+        with self.assertRaises(ValueError):
+            notes.render(bad_two, self.base)
+
+    def test_lecture_css_uses_defined_green_soft_and_cli_outputs_anchors(self):
+        html = notes.render(self.data, self.base)
+        self.assertNotIn('var(--accent-soft)', html)
+        self.assertIn('background: var(--green-soft);', html)
+
+        draft = self.base / 'v3-anchor-draft.json'
+        out_html = self.base / 'v3-anchor-preview.html'
+        draft.write_text(json.dumps(self.data, ensure_ascii=False), encoding='utf-8')
+        proc = subprocess.run(
+            [sys.executable, '-B', str(Path(notes.__file__)), '--input', str(draft), '--output', str(out_html)],
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        receipt = json.loads(proc.stdout)
+        anchors = receipt['anchors']
+        rendered = out_html.read_text(encoding='utf-8')
+        self.assertEqual(len(anchors['sections']), len(self.data['items']))
+        for sec in anchors['sections']:
+            self.assertIn(f'id="{sec["anchor"]}"', rendered)
+        for eq in anchors['equations']:
+            self.assertIn(f'id="{eq["anchor"]}"', rendered)
+        for term in anchors['terms']:
+            self.assertIn(f'id="{term["anchor"]}"', rendered)
+
+    def test_programming_escapes_list_anchors_chinese_links_forbidden_option_ref_and_dark_print_css(self):
+        data = copy.deepcopy(self.data)
+        data['kind'] = 'course'
+        data['lesson_links'] = [{'title': '第一章中文路径', 'path': 'chapters/第一章.html'}]
+        data['items'][0]['body_html'] += (
+            r'<p>路径 <code>C:\Users\alice\lec1.pdf</code>、换行 <code>\n</code>、环境变量 <code>$PATH</code>。</p>'
+        )
+        html = notes.render(data, self.base)
+        self.assertIn('href="chapters/第一章.html"', html)
+        self.assertIn(r'C:\Users\alice\lec1.pdf', html)
+        self.assertIn(r'<code>\n</code>', html)
+        self.assertIn('<code>$PATH</code>', html)
+        # Dark-mode @media print specificity fix overrides :root:not([data-theme="light"]).
+        self.assertIn(':root:not([data-theme="light"])', html)
+        print_block = html.split('@media print {', 1)[1]
+        self.assertIn(':root:not([data-theme="light"])', print_block)
+        self.assertIn('--green: #1d634d;', print_block)
+
+        # Raw TeX inside <code> is still rejected.
+        for bad_code in (r'<code>\frac{1}{2}</code>', r'<code>$x^2$</code>'):
+            bad = copy.deepcopy(self.data)
+            bad['items'][0]['body_html'] += f'<p>{bad_code}</p>'
+            with self.subTest(bad_code=bad_code), self.assertRaises(ValueError):
+                notes.render(bad, self.base)
+
+        # Interactive <note-ref> inside a concept-quiz choice option button is rejected.
+        bad_opt = copy.deepcopy(self.data)
+        bad_opt['terms'] = [{
+            'id': 'lam', 'term_zh': '衰变常数', 'term_en': 'decay constant',
+            'meaning_html': '<p>单位时间概率。</p>', 'section_id': bad_opt['items'][0]['id'],
+            'source_refs': bad_opt['items'][0]['source_refs'],
+        }]
+        bad_opt['quiz'] = [{
+            'id': 'check-nested', 'section_id': bad_opt['items'][0]['id'],
+            'source_refs': bad_opt['items'][0]['source_refs'],
+            'prompt_html': '<p>选出正确项</p>',
+            'options': [
+                {'id': 'A', 'html': '<p><note-ref kind="term" ref="lam"/></p>', 'correct': True, 'rationale_html': '<p>对。</p>'},
+                {'id': 'B', 'html': '<p>其他</p>', 'correct': False, 'rationale_html': '<p>错。</p>'},
+            ],
+            'explanation_html': '<p>解析。</p>',
+        }]
+        with self.assertRaisesRegex(ValueError, 'Note references cannot be placed'):
+            notes.render(bad_opt, self.base)
+
+        # --list-anchors works on both JSON draft and rendered HTML.
+        draft = self.base / 'anchors-input.json'
+        out_html = self.base / 'anchors-output.html'
+        draft.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        out_html.write_text(html, encoding='utf-8')
+        for target in (draft, out_html):
+            proc = subprocess.run(
+                [sys.executable, '-B', str(Path(notes.__file__)), '--list-anchors', str(target)],
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            listed = json.loads(proc.stdout)['anchors']
+            self.assertEqual(len(listed['sections']), len(data['items']))
+            self.assertEqual(listed['sections'][0]['anchor'], notes.sections.anchor(data['items'][0]['id']))
+
+        # Recall card data attributes must single-escape &, ' and quotes (never double-escape to &amp;amp;).
+        special = copy.deepcopy(self.data)
+        special['items'][0]['title'] = "Newton's Law & Momentum"
+        special['items'][0]['source'] = "Lecture 1 & Ch. 2's Notes"
+        special_html = notes.render(special, self.base)
+        self.assertIn('data-recall-title="Newton&#x27;s Law &amp; Momentum"', special_html)
+        self.assertIn('data-recall-source="Lecture 1 &amp; Ch. 2&#x27;s Notes"', special_html)
+        self.assertNotIn('&amp;amp;', special_html)
+        self.assertNotIn('&amp;#x27;', special_html)
 
 
 if __name__ == '__main__':

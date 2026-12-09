@@ -10,6 +10,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import sys
 import tempfile
 import time
 import math
@@ -18,12 +20,21 @@ import uuid
 MAIN_FILES = {'course.md', 'current.md', 'study-plan.md', 'materials.md', 'course-map.md', 'materials.json', 'materials-index.md', 'index.md', 'index.html', 'delivery.md', 'delivery.json'}
 ROLE_FORMATS = {'main': {'lessons': {'.md'}, 'practice': {'.md'}, 'reviews': {'.json', '.html'}, 'transcripts': {'.md', '.json'}},
                 'aside': {'side-notes': {'.md'}}, 'analyst': {'exam': {'.md', '.json'}},
-                'questions': {'questions': {'.md', '.json'}},
+                'questions': {'questions': {'.md', '.json'}, 'quizzes': {'.json', '.html'}},
                 'notes': {'notes': {'.html', '.json'}}}
 ROLE_DIRS = {role: set(directories) for role, directories in ROLE_FORMATS.items()}
 PENDING = '.course-records.pending.json'
 AGENT_HIDDEN_DIRS = {'.codex', '.agents', '.claude', '.gemini'}
 LEGACY_COURSE_MARKERS = ('course.md', 'current.md', 'study-plan.md', 'materials.json')
+_DELIVERY_RECEIPT_REL_RE = re.compile(r'^\.course-delivery/receipts/[0-9a-f]{32}\.json$')
+
+
+def is_internal_delivery_receipt(relative):
+    return isinstance(relative, str) and bool(_DELIVERY_RECEIPT_REL_RE.fullmatch(relative))
+
+
+class StaleVersionError(ValueError):
+    """Raised when an optimistic version check detects a concurrent write."""
 
 
 def is_existing_course_root(resolved):
@@ -64,9 +75,10 @@ def check_pending(root):
 
 def target_path(root, relative):
     rel = Path(relative)
-    if rel.is_absolute() or '..' in rel.parts or not rel.parts or rel.parts[0].startswith('.'):
+    if (rel.is_absolute() or '..' in rel.parts or not rel.parts
+            or (any(part.startswith('.') for part in rel.parts) and not is_internal_delivery_receipt(relative))):
         raise ValueError('Use a course-relative public record path without ..')
-    root = Path(root).resolve()
+    root = Path(root).expanduser().resolve()
     candidate = root / rel
     # Reject symlink records, including internal links, to avoid replacing the link itself.
     for parent in [candidate, *candidate.parents]:
@@ -93,7 +105,7 @@ def read_record(root, relative):
 
 def read_records(root, relatives, lock_timeout=2.0):
     """Read related files while holding the same lock as cooperating writers."""
-    root = Path(root).resolve()
+    root = Path(root).expanduser().resolve()
     if not root.is_dir():
         raise ValueError('Record root must already exist for read-set')
     if not isinstance(relatives, list) or not relatives or any(not isinstance(p, str) for p in relatives):
@@ -117,7 +129,7 @@ def check_role(role, relative):
     rel = Path(relative)
     if role not in ROLE_FORMATS:
         raise ValueError('Unsupported role')
-    if role == 'main' and relative in MAIN_FILES:
+    if role == 'main' and (relative in MAIN_FILES or is_internal_delivery_receipt(relative)):
         return
     if len(rel.parts) < 2 or rel.parts[0] not in ROLE_FORMATS[role]:
         raise ValueError('Role cannot write this record path')
@@ -204,7 +216,7 @@ def backup_record(root, target, previous):
 
 
 def write_record(root, relative, role, expected, content, lock_timeout=2.0):
-    check_visible_root(root)
+    root = check_visible_root(root)
     check_role(role, relative)
     root, target = target_path(root, relative)
     data = content.encode('utf-8')
@@ -216,7 +228,7 @@ def write_record(root, relative, role, expected, content, lock_timeout=2.0):
         _, target = target_path(root, relative)
         previous = target.read_bytes() if target.exists() else None
         if digest(previous) != expected:
-            raise ValueError('Stale record version; re-read and merge before writing')
+            raise StaleVersionError('Stale record version; re-read and merge before writing')
         if role == 'aside' and previous is not None:
             raise ValueError('Aside notes are append-only independent files')
         if previous == data:
@@ -291,20 +303,50 @@ def apply_journal(root, journal):
             'preserved_manual_edits': preserved, 'recovered': True}
 
 
-def write_bundle(root, role, updates, lock_timeout=2.0):
-    check_visible_root(root)
+def bundle_preconditions(root, preconditions):
+    if preconditions is None:
+        return []
+    if not isinstance(preconditions, list):
+        raise ValueError('Bundle preconditions must be a list of {path, expected} checks')
+    checks, seen = [], {}
+    for item in preconditions:
+        if not isinstance(item, dict) or set(item) != {'path', 'expected'}:
+            raise ValueError('Each bundle precondition requires path and expected only')
+        relative, expected = item['path'], item['expected']
+        if not isinstance(relative, str) or not isinstance(expected, str):
+            raise ValueError('Bundle precondition fields must be strings')
+        _, target = target_path(root, relative)
+        canonical = str(target.relative_to(root))
+        if expected != 'absent' and (len(expected) != 64 or any(c not in '0123456789abcdef' for c in expected)):
+            raise ValueError('Precondition expected version must be a SHA256 or absent')
+        if canonical in seen:
+            if seen[canonical] != expected:
+                raise ValueError('Conflicting bundle precondition version at ' + canonical)
+            continue
+        seen[canonical] = expected
+        checks.append({'path': canonical, 'expected': expected})
+    return checks
+
+
+def write_bundle(root, role, updates, lock_timeout=2.0, preconditions=None):
+    root = check_visible_root(root)
     if role not in {'main', 'analyst'}:
         raise ValueError('Only main or analyst can bundle shared records')
-    root = Path(root).resolve()
     entries = bundle_entries(root, updates, role)
+    pre_checks = bundle_preconditions(root, preconditions)
     with course_lock(root, lock_timeout):
         check_pending(root)
+        for check in pre_checks:
+            _, target = target_path(root, check['path'])
+            previous = target.read_bytes() if target.exists() else None
+            if digest(previous) != check['expected']:
+                raise StaleVersionError('Stale precondition version at ' + check['path'] + '; re-read and retry')
         changed = []
         for entry in entries:
             _, target = target_path(root, entry['path'])
             previous = target.read_bytes() if target.exists() else None
             if digest(previous) != entry['expected']:
-                raise ValueError('Stale bundle version at ' + entry['path'] + '; re-read and merge')
+                raise StaleVersionError('Stale bundle version at ' + entry['path'] + '; re-read and merge')
             if previous != entry['content'].encode('utf-8'):
                 changed.append(dict(entry, previous=None if previous is None else previous.decode('utf-8')))
         if not changed:
@@ -316,10 +358,44 @@ def write_bundle(root, role, updates, lock_timeout=2.0):
         return dict(apply_journal(root, journal), changed=True, recovered=False)
 
 
+def validate_pending_journal(root, journal, path=None):
+    """Validate a pending record bundle journal without mutating disk."""
+    root = Path(root).resolve()
+    label = str(path or journal_path(root))
+    if not isinstance(journal, dict) or type(journal.get('version')) is not int:
+        raise ValueError('Unsupported pending journal at ' + label + '; preserve it and the course records for inspection; do not delete the marker')
+    version = journal['version']
+    if version == 1 and set(journal) == {'version', 'decision', 'updates'}:
+        owner = 'main'  # Recover bundles saved by v0.2.7 and earlier.
+    elif version == 2 and set(journal) == {'version', 'role', 'decision', 'updates'} and isinstance(journal['role'], str) and journal['role'] in {'main', 'analyst'}:
+        owner = journal['role']
+    else:
+        raise ValueError('Unsupported pending journal at ' + label + '; preserve it and the course records for inspection; do not delete the marker')
+    if not isinstance(journal['decision'], str) or journal['decision'] not in {'finish', 'abort'}:
+        raise ValueError('Unsupported pending journal at ' + label + '; preserve it and the course records for inspection; do not delete the marker')
+    raw_entries = journal['updates']
+    if not isinstance(raw_entries, list) or any(not isinstance(e, dict) or set(e) != {'path', 'expected', 'content', 'previous'} for e in raw_entries):
+        raise ValueError('Invalid pending entries at ' + label + '; preserve the journal and course records for inspection')
+    entries = bundle_entries(root, [{k: e[k] for k in ('path', 'expected', 'content')} for e in raw_entries], owner)
+    if any(str(target_path(root, e['path'])[1].relative_to(root)) != e['path'] for e in raw_entries):
+        raise ValueError('Pending journal paths must be canonical')
+    originals = {e['path']: e['previous'] for e in raw_entries}
+    for entry in entries:
+        previous = originals[entry['path']]
+        if previous is not None and not isinstance(previous, str):
+            raise ValueError('Invalid previous record content')
+        if digest(None if previous is None else previous.encode('utf-8')) != entry['expected']:
+            raise ValueError('Pending original content/version mismatch')
+        entry['previous'] = previous
+    return owner, dict(journal, updates=entries)
+
+
 def recover_bundle(root, role, decision=None, lock_timeout=2.0):
     if role not in {'main', 'analyst'}:
         raise ValueError('Only main or analyst can recover shared records')
-    root = Path(root).resolve()
+    root = check_visible_root(root)
+    if not root.is_dir():
+        raise ValueError('Course record root must already exist for recovery')
     with course_lock(root, lock_timeout):
         path = journal_path(root)
         if not path.exists():
@@ -329,36 +405,11 @@ def recover_bundle(root, role, decision=None, lock_timeout=2.0):
         except (ValueError, UnicodeError) as exc:
             raise ValueError('Invalid pending journal at ' + str(path) +
                              '; preserve this file and the course records. Restore a verified journal backup before recover; do not delete the marker to bypass recovery') from exc
-        if not isinstance(journal, dict) or type(journal.get('version')) is not int:
-            raise ValueError('Unsupported pending journal at ' + str(path) + '; preserve it and the course records for inspection; do not delete the marker')
-        version = journal['version']
-        if version == 1 and set(journal) == {'version', 'decision', 'updates'}:
-            owner = 'main'  # Recover bundles saved by v0.2.7 and earlier.
-        elif version == 2 and set(journal) == {'version', 'role', 'decision', 'updates'} and isinstance(journal['role'], str) and journal['role'] in {'main', 'analyst'}:
-            owner = journal['role']
-        else:
-            raise ValueError('Unsupported pending journal at ' + str(path) + '; preserve it and the course records for inspection; do not delete the marker')
-        if not isinstance(journal['decision'], str) or journal['decision'] not in {'finish', 'abort'}:
-            raise ValueError('Unsupported pending journal at ' + str(path) + '; preserve it and the course records for inspection; do not delete the marker')
+        owner, journal = validate_pending_journal(root, journal, path)
         if role == 'analyst' and owner != 'analyst':
             raise ValueError('Analyst cannot recover a main bundle')
-        raw_entries = journal['updates']
-        if not isinstance(raw_entries, list) or any(not isinstance(e, dict) or set(e) != {'path', 'expected', 'content', 'previous'} for e in raw_entries):
-            raise ValueError('Invalid pending entries at ' + str(path) + '; preserve the journal and course records for inspection')
-        entries = bundle_entries(root, [{k: e[k] for k in ('path', 'expected', 'content')} for e in raw_entries], owner)
-        if any(str(target_path(root, e['path'])[1].relative_to(root)) != e['path'] for e in raw_entries):
-            raise ValueError('Pending journal paths must be canonical')
-        originals = {e['path']: e['previous'] for e in raw_entries}
-        for entry in entries:
-            previous = originals[entry['path']]
-            if previous is not None and not isinstance(previous, str):
-                raise ValueError('Invalid previous record content')
-            if digest(None if previous is None else previous.encode('utf-8')) != entry['expected']:
-                raise ValueError('Pending original content/version mismatch')
-            entry['previous'] = previous
         if decision not in {None, 'finish', 'abort'} or (journal['decision'] == 'abort' and decision == 'finish'):
             raise ValueError('Cannot change an abort recovery back to finish')
-        journal = dict(journal, updates=entries)
         if decision == 'abort' and journal['decision'] != 'abort':
             journal['decision'] = 'abort'
             atomic_write(path, (json.dumps(journal, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
@@ -366,7 +417,7 @@ def recover_bundle(root, role, decision=None, lock_timeout=2.0):
 
 
 def add_note(root, role, content, kind=None, lock_timeout=2.0):
-    check_visible_root(root)
+    root = check_visible_root(root)
     if role == 'aside':
         if kind not in (None, 'aside'):
             raise ValueError('Aside role only creates aside notes')
@@ -412,16 +463,16 @@ def main():
         elif args.command == 'recover':
             result = recover_bundle(args.root, args.role, args.decision, args.lock_timeout)
         else:
-            body = Path(args.body_file).read_text(encoding='utf-8')
+            body = sys.stdin.read() if args.body_file == '-' else Path(args.body_file).read_text(encoding='utf-8')
             if args.command == 'write':
                 result = write_record(args.root, args.path, args.role, args.expected, body, args.lock_timeout)
             elif args.command == 'note':
                 result = add_note(args.root, args.role, body, args.kind, args.lock_timeout)
             else:
                 payload = json.loads(body)
-                if not isinstance(payload, dict) or set(payload) != {'updates'}:
-                    raise ValueError('Bundle body requires updates only')
-                result = write_bundle(args.root, args.role, payload['updates'], args.lock_timeout)
+                if not isinstance(payload, dict) or 'updates' not in payload or set(payload) - {'updates', 'preconditions'}:
+                    raise ValueError('Bundle body requires updates and optional preconditions only')
+                result = write_bundle(args.root, args.role, payload['updates'], args.lock_timeout, payload.get('preconditions'))
         print(json.dumps(result, ensure_ascii=False))
     except (OSError, ValueError, UnicodeError) as exc:
         parser.exit(2, str(exc) + '\n')

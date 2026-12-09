@@ -11,22 +11,22 @@
 ## 身份与存放（可见目录硬门禁）
 
 1. **可见目录唯一性**：新课程必须先确认用户可在 Finder 直接找到的可见目录 `course-home`：原资料进入 `<course-home>/资料/`，canonical 记录与学生产出默认进入 `<course-home>/学习产出/`，并告知用户实际绝对路径。
-2. **严禁落入隐藏工作区**：禁止在 `.codex/`、`.agents/`、`CODEX_HOME`、Worktree 副本或任何含 `SKILL.md` 的技能目录中新建或整理课程（脚本已拦截写入）。若当前 `pwd` 位于 `.codex/`（如 Codex Worktree 模式）或用户尚未给出可见 `course-home` 路径，**立即停下询问可见路径，并提醒切回 Codex Local 模式**。若沙箱权限阻挡写入目标 `course-home`，直接报错请求授权，**严禁静默回退到 `.codex` 或当前临时工作区**。
+2. **严禁新建到隐藏工作区，并明确旧课续学边界**：**新建课程**严禁在 `.codex/`、`.agents/`、`CODEX_HOME`、Worktree 副本或任何含 `SKILL.md` 的技能目录中创建或整理（脚本已拦截写入）。若当前 `pwd` 位于 `.codex/`（如 Codex Worktree 模式）或新课尚未给出可见 `course-home` 路径，**立即停下询问可见路径，并提醒切回 Codex Local 模式**；若沙箱权限阻挡写入目标 `course-home`，直接报错请求授权，**严禁静默回退到 `.codex` 或当前临时工作区**。**已建成的历史旧课**（包括经由可见软链接指向 `.codex` 历史记录，或无 `materials.json`、沿用只读原资料的旧课，由 `is_existing_course_root` 识别）允许五个模块沿原已确认课程根继续写记录、分析、题目与笔记，不强制现场迁移或补建假清单；任何路径迁移须另行确认。**含 `SKILL.md` 的全局/项目技能目录始终禁止写入任何个人课程记录**。
 3. **身份与迁移边界**：确认课程归属的学习者，不同学习者使用各自记录根目录；归属明确直接接续，归属不清先问一个必要问题，不在两个对话各建一份课程。已有记录先核对真实路径、来源和历史；全局 Skill 升级不自动迁移旧课程，不凭路径推定同一课程，不删除或覆写历史。
 
 | 记录 | 内容/维护者 |
 | --- | --- |
-| `course.md` | 身份、目标、基础自述、时间/日期、有效偏好与个人教学策略及其来源/范围、原始材料路径；主对话维护共同事实 |
+| `course.md` | 身份、目标、基础自述、时间/日期、步幅档位、有效偏好与个人教学策略及其来源/范围、可选跨课 `learner-profile.md` 路径、原始材料路径；主对话维护共同事实 |
 | `materials.json`、`materials-index.md` | 字节校验、类型归档与章节定位索引；教师判断用途，主流程用文件助手登记和派生 |
 | `delivery.md`、`delivery.json` | 本轮实际文件交付核验回执；由主流程finish派生，不代替学习计划或掌握证据 |
 | `index.md`、`index.html` | 实际资料与产出入口；规划派生维护，不存第二套进度 |
 | `materials.md`、`course-map.md` | 材料用途/实际阅读范围、内容与先修关系；教师维护，不是第二份日程 |
 | `study-plan.md` | 唯一有效执行计划、当前模式、依据与调整理由；主对话规划维护 |
-| `current.md` | 实际讲到的位置、未解项、下一步及来源、返回点、已处理答疑ID；主对话维护 |
+| `current.md` | 顶部置顶 `## 当前生效讲法约束`（≤5条，区分 `[常驻]` 与 `[情境·新课/日常/考前]`）、实际讲到的位置、未解项、下一步及来源、返回点、已处理答疑ID；主对话维护 |
 | `lessons/`、`practice/` | 可复习的课堂笔记、实际作答/提示与反馈；主对话维护 |
 | `side-notes/` | 临时概念/指定题目、实际作答/提示、未解项；答疑入口每次独立记录 |
 | `exam/` | 分析模块维护详细考试/题目工作记录，以及面向学生的brief.md简报；产出入口只链接简报 |
-| `questions/` | 原题/变式/新题、完整解析、核对范围；题目模块维护；新文件分prompts/与solutions/，旧路径保留 |
+| `questions/`、`quizzes/` | 原题/变式/新题、完整解析、核对范围，以及备考交互测验/闪卡 HTML；题目模块维护；新文件分prompts/与solutions/，旧路径保留 |
 | `transcripts/` | 字幕派生读法与纠正疑点；教师/主流程维护，原始字幕留资料目录 |
 | `reviews/` | 已做题HTML阅读输出；规划汇编，不作为另一份学习状态 |
 | `notes/` | 从四模块反馈派生的章节正文、课程整理HTML及内部JSON；笔记模块维护，不承载计划或掌握状态 |
@@ -57,7 +57,7 @@ python3 <study-planner>/scripts/course_records.py write --root <课程目录> --
 python3 <study-planner>/scripts/course_records.py note --root <课程目录> --role aside --body-file <本次答疑笔记>
 ```
 
-写入范围按角色和目录限定：main维护共同Markdown、materials.json、派生index.md/index.html/materials-index.md与delivery.md/delivery.json、lessons/practice的Markdown、transcripts的Markdown/JSON及reviews的JSON/HTML；analyst维护exam的Markdown/JSON；questions维护questions的Markdown/JSON；aside仅新增side-notes的Markdown；notes仅维护notes的JSON/HTML。笔记不能写共同事实、计划、断点、考试、题目或作答目录。notes不能bundle或recover，原main/analyst批次能力保持原边界；正式笔记由[笔记渲染器](../../study-notes/references/offline-notes.md)同锁核对来源和目标版本后保存。JSON写入先检查语法；语义与证据仍由模块核对。共享JSON也先read再write。汇总/HTML脚本写课程输出时使用--root/--path/--expected模式，从而保留同样版本保护；--output只新建课程外临时文件：笔记/题解用.html，考试统计用.json；已有目标（包括链接）拒绝覆盖，重试时选新预览文件名。共享记录继续使用带旧SHA的正式模式，不用--output绕过保护。
+写入范围按角色和目录限定：main维护共同Markdown、materials.json、派生index.md/index.html/materials-index.md与delivery.md/delivery.json、lessons/practice的Markdown、transcripts的Markdown/JSON及reviews的JSON/HTML；analyst维护exam的Markdown/JSON；questions维护questions的Markdown/JSON与quizzes的JSON/HTML；aside仅新增side-notes的Markdown；notes仅维护notes的JSON/HTML。笔记不能写共同事实、计划、断点、考试、题目或作答目录。notes不能bundle或recover，原main/analyst批次能力保持原边界；正式笔记由[笔记渲染器](../../study-notes/references/offline-notes.md)同锁核对来源和目标版本后保存。JSON写入先检查语法；语义与证据仍由模块核对。共享JSON也先read再write。汇总/HTML脚本写课程输出时使用--root/--path/--expected模式，从而保留同样版本保护；--output只新建课程外临时文件：笔记/题解用.html，考试统计用.json；已有目标（包括链接）拒绝覆盖，重试时选新预览文件名。共享记录继续使用带旧SHA的正式模式，不用--output绕过保护。
 
 多个文件共同描述一份考试分析时，先用 `read-set` 一次取得相关原题记录、profile、统计与本次相关brief的内容/SHA，分析模块在课程外准备新正文及统计，再以 `bundle --role analyst` 整批提交到exam。不能逐个write这些关联结果后称整份分析已发布。规划采用时、教师或题目模块自行读取当前考试依据时，同样用read-set读取本次需要的关联文件；规划已传递完整快照内容与SHA时可直接复用。未建立的文件会返回absent；缺失资料仍需补齐或明确范围，不因取得快照而变为完整分析。
 
@@ -72,7 +72,7 @@ python3 <study-planner>/scripts/course_records.py bundle --root <课程目录> -
 
 写后回读。保留用户手改内容；更正说明依据，用户已授权整理的指定原资料按移动工作流处理，原始字节不改写；只读保留或无法移动的例外明示，不能默认复制后声称移动。成功保存且本轮交付核验通过才报告对应结果；失败提供真实缺项与可复制的接续摘要。讲过、看过答案、提示后成功、独立成功与隔时保持分别记录；不保存内部思维过程或没有发生的错误。
 
-同一次课堂/反馈同时改变笔记、计划与检查点时，main优先用 `bundle` 提交关联更新，避免单文件写入中断后留下旧进度。先逐项read，准备UTF-8 JSON：`{"updates":[{"path":"practice/<ID>.md","expected":"absent","content":"实际练习正文"},{"path":"current.md","expected":"<原SHA>","content":"对应的检查点正文"}]}`，需要改计划/共同事实时加入同一批。每项正文是完整更新后的文件，实际ID稳定且先与已有练习核对。全部角色、路径、JSON和旧SHA通过才更新公开记录，`current.md`最后写；未改内容保留原mtime。
+同一次课堂/计划更新同时改变记录、计划与检查点时，main优先用 `bundle` 提交关联更新，避免单文件写入中断后留下旧进度。先逐项read，准备UTF-8 JSON（CLI支持 `--body-file -` 从stdin读入）：`{"updates":[{"path":"lessons/<ID>.md","expected":"absent","content":"实际课堂正文"},{"path":"current.md","expected":"<原SHA>","content":"对应的检查点正文"}]}`，需要改计划/共同事实时加入同一批。**批改已有题目（`course_delivery.py --activity feedback`）除外**：该流程保持 `current.md` 不变直到核验通过，由 `practice/<ID>.md` 先写完后通过 `course_delivery.py finish --checkpoint-draft <草稿路径>` 在同一记录批次原子提交新断点、索引与回执（不要在 `feedback` 活动里提前 `bundle` 改写 `current.md`）。每项正文是完整更新后的文件，实际ID稳定且先与已有记录核对。全部角色、路径、JSON和旧SHA通过才更新公开记录，`current.md`最后写；未改内容保留原mtime。
 
 ```text
 python3 <study-planner>/scripts/course_records.py bundle --root <课程目录> --role main --body-file <关联更新.json>

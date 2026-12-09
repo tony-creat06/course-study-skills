@@ -1,4 +1,4 @@
 interface:
   display_name: "题目与解析"
-  short_description: "为系统课程或明确指定主题设计有依据的题目与解析，并分别保存。"
+  short_description: "为系统课程或明确指定主题设计有依据的题目、解析及离线交互测验与闪卡。"
   default_prompt: "请用 $practice-builder 为指定已学主题设计有来源依据的练习与完整解析，并分别保存。"

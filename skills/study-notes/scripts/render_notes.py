@@ -3,10 +3,13 @@
 import argparse
 import hashlib
 from html import escape
+from html.parser import HTMLParser
 import importlib.util
 import json
 from pathlib import Path
 import re
+import sys
+from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 
 
@@ -24,30 +27,37 @@ fragments = helper('notes_fragments', 'render_review.py')
 IMAGE_SPEC = importlib.util.spec_from_file_location('notes_images', Path(__file__).with_name('note_images.py'))
 images = importlib.util.module_from_spec(IMAGE_SPEC)
 IMAGE_SPEC.loader.exec_module(images)
-fragments.image_data = images.image_data
-# This private helper instance permits semantic note figures without changing the shared renderer.
-fragments.HTML_TAGS.update({'figure', 'figcaption', 'caption'})
-fragments.MATH_ATTRS.add('form')
-# Language annotations keep bilingual passages accessible in this renderer only.
-for tag in fragments.HTML_TAGS:
-    fragments.HTML_ATTRS[tag] = fragments.HTML_ATTRS.get(tag, set()) | {'lang'}
+NOTE_HTML_TAGS = set(fragments.HTML_TAGS) | {'figure', 'figcaption', 'caption'}
+NOTE_MATH_ATTRS = set(fragments.MATH_ATTRS) | {'form'}
+NOTE_HTML_ATTRS = {tag: (set(fragments.HTML_ATTRS.get(tag, set())) | {'lang'}) for tag in NOTE_HTML_TAGS}
 KINDS = {'concept': '核心概念', 'term': '术语与表达', 'derivation': '推导', 'exam': '考试表达'}
 BASES = {'requirement': '课程明确要求', 'past-paper': '真题中出现过', 'reference': '自拟参考表达'}
 MODULE_PATHS = {'study-planner': {'practice'}, 'course-study': {'lessons', 'side-notes'},
                 'exam-analysis': {'exam'}, 'practice-builder': {'questions'}}
-RAW_MATH = re.compile(r'\\[A-Za-z]+|\\[()\[\]]|[_^]\{')
 
 
-def has_raw_math(value):
-    return bool(RAW_MATH.search(value) or math_text.has_math_dollars(value))
+def has_raw_math(value, *, in_code=False):
+    return fragments.has_raw_math(value, strict=True, in_code=in_code)
 
 
 def text(value, label):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(label + ' must be a nonempty string')
-    if has_raw_math(value):
-        raise ValueError('Raw LaTeX in ' + label + '; typeset formulas with MathML')
+    tok = fragments._find_raw_math_token(value, strict=True, in_code=False)
+    if tok:
+        raise ValueError('Raw LaTeX in ' + label + ' (near ' + repr(tok) + '); typeset formulas with MathML')
     return escape(value)
+
+
+def safe_lesson_link_path(path):
+    if (not isinstance(path, str) or not path.strip() or not path.endswith('.html')
+            or path.startswith('/') or '\\' in path or urlsplit(path).scheme
+            or any(ch in path for ch in '?#<>"\' \t\r\n')):
+        raise ValueError('Lesson links must be local HTML paths inside notes')
+    rel = Path(path)
+    if rel.is_absolute() or '..' in rel.parts or any(p.startswith('.') for p in rel.parts):
+        raise ValueError('Lesson links must be local HTML paths inside notes')
+    return path
 
 
 def source_list(data):
@@ -64,7 +74,7 @@ def source_list(data):
         if not isinstance(path, str):
             raise ValueError('Feedback path must be a string')
         rel = Path(path)
-        if rel.is_absolute() or '..' in rel.parts or str(rel) != path:
+        if rel.is_absolute() or '..' in rel.parts or rel.as_posix() != path:
             raise ValueError('Feedback path must be a canonical course-relative path')
         allowed = (module == 'study-planner' and path in records.MAIN_FILES) or (
             len(rel.parts) >= 2 and rel.parts[0] in MODULE_PATHS[module] and rel.suffix in {'.md', '.json'})
@@ -78,16 +88,18 @@ def source_list(data):
     return sources
 
 
-def fragment(value, base):
-    result = fragments.render_fragment(value, base)
-    # Formula code blocks must not bypass the student-facing typesetting requirement.
-    wrapper = ET.fromstring('<fragment>' + value + '</fragment>')
-    for element in wrapper.iter():
-        if 'form' in element.attrib and (fragments.local_tag(element.tag) != 'mo' or element.attrib['form'] not in {'prefix', 'infix', 'postfix'}):
-            raise ValueError('MathML form is limited to prefix/infix/postfix on mo')
-    if has_raw_math(''.join(wrapper.itertext())):
-        raise ValueError('Raw LaTeX detected, including code blocks; use MathML')
-    return result
+def fragment(value, base, *, label=None, forbid_links=False):
+    return fragments.render_fragment(
+        value, base,
+        html_tags=NOTE_HTML_TAGS,
+        html_attrs=NOTE_HTML_ATTRS,
+        math_attrs=NOTE_MATH_ATTRS,
+        image_loader=images.image_data,
+        strict_code_math=True,
+        check_mo_form=True,
+        forbid_links=forbid_links,
+        label=label,
+    )
 
 
 CONTENT_SPEC = importlib.util.spec_from_file_location('note_content', Path(__file__).with_name('note_content.py'))
@@ -105,9 +117,24 @@ def lecture_renderer():
     return module
 
 
-def render(data, base):
+def _rewrite_lesson_links(html, data, dest_path):
+    if not dest_path:
+        return html
+    depth = max(0, len(Path(dest_path).parts) - 2)
+    if depth == 0:
+        return html
+    prefix = '../' * depth
+    for link in data.get('lesson_links', []):
+        if isinstance(link, dict) and isinstance(link.get('path'), str):
+            raw_href = escape(link['path'], quote=True)
+            html = html.replace('href="' + raw_href + '"', 'href="' + prefix + raw_href + '"')
+    return html
+
+
+def render(data, base, dest_path=None):
     if isinstance(data, dict) and type(data.get('schema_version')) is int and data['schema_version'] == 3:
-        return lecture_renderer().render(data, base, source_list, fragment, text, sections)
+        html = lecture_renderer().render(data, base, source_list, fragment, text, sections)
+        return _rewrite_lesson_links(html, data, dest_path)
     if not isinstance(data, dict) or type(data.get('schema_version')) is not int or data['schema_version'] not in {1, 2}:
         raise ValueError('schema_version must be 1 or 2')
     if not isinstance(data.get('kind'), str) or data['kind'] not in {'lesson', 'chapter'}:
@@ -196,9 +223,7 @@ def render(data, base):
     for link in links:
         if not isinstance(link, dict) or set(link) != {'title', 'path'}:
             raise ValueError('Lesson links require title and path')
-        path = link['path']
-        if not isinstance(path, str) or not re.fullmatch(r'[A-Za-z0-9_\-/]+\.html', path) or '..' in Path(path).parts or Path(path).is_absolute():
-            raise ValueError('Lesson links must be local HTML paths inside notes')
+        path = safe_lesson_link_path(link['path'])
         lesson_links.append('<li><a href="' + escape(path, quote=True) + '">' + text(link['title'], 'lesson link title') + '</a></li>')
     if lesson_links:
         cards.append('<section><h2>本章课笔记</h2><ul>' + ''.join(lesson_links) + '</ul></section>')
@@ -223,10 +248,12 @@ def render(data, base):
     sidebar += '</details></aside>'
     controls = '<div class="controls"><div class="mode-switch" role="group" aria-label="阅读模式"><button id="reading-mode" aria-pressed="true">阅读</button><button id="recall-mode" aria-pressed="false">回忆</button></div><button id="print">打印 / 保存 PDF</button></div>'
     search = '<details id="find-tools" class="find-tools" open><summary>查找与阅读选项</summary><div class="search-row"><label for="note-search">查找知识点</label><input id="note-search" type="search" placeholder="中文、英文术语或正文关键词" autocomplete="off"/><p id="search-status" class="search-status" role="status" aria-live="polite"></p></div><div class="document-actions"><button id="expand">展开全部解释</button><button id="collapse">收起解释</button></div></details>'
-    return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="' + escape(csp, quote=True) + '"><meta name="feedback-versions" content="' + escape(versions, quote=True) + '"><meta name="note-coverage" content="' + escape(mapping, quote=True) + '"><title>' + title + '</title><style>' + CSS + '</style></head><body data-mode="reading"><main class="notebook"><header class="note-header"><h1>' + title + '</h1><p class="scope">' + scope + '</p>' + intro + controls + search + '</header><div class="layout">' + sidebar + '<div class="content">' + ''.join(cards) + '<footer>可离线阅读。打印时会展开全部详细解释。</footer></div></div></main><script>' + SCRIPT + '</script></body></html>'
+    html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="' + escape(csp, quote=True) + '"><meta name="feedback-versions" content="' + escape(versions, quote=True) + '"><meta name="note-coverage" content="' + escape(mapping, quote=True) + '"><title>' + title + '</title><style>' + CSS + '</style></head><body data-mode="reading"><main class="notebook"><header class="note-header"><h1>' + title + '</h1><p class="scope">' + scope + '</p>' + intro + controls + search + '</header><div class="layout">' + sidebar + '<div class="content">' + ''.join(cards) + '<footer>可离线阅读。打印时会展开全部详细解释。</footer></div></div></main><script>' + SCRIPT + '</script></body></html>'
+    return _rewrite_lesson_links(html, data, dest_path)
 
 
 def publish(root, relative, expected, data, html, lock_timeout=2.0, *, input_path=None, input_sha256=None):
+    root = records.check_visible_root(root)
     records.check_role('notes', relative)
     if Path(relative).suffix != '.html':
         raise ValueError('Rendered note destination must be HTML')
@@ -270,9 +297,90 @@ def publish(root, relative, expected, data, html, lock_timeout=2.0, *, input_pat
         return {'path': relative, 'sha256': records.digest(content), 'changed': True, 'backup': backup}
 
 
+def collect_anchors(data):
+    """Return exact HTML anchor IDs for rendered sections/items, equations, and terms."""
+    def ref_anchor(kind, identity):
+        return kind + '-' + hashlib.sha256(identity.encode('utf-8')).hexdigest()[:20]
+
+    raw_sections = data.get('items')
+    sec_list = [
+        {'id': item['id'], 'title': item.get('title', ''), 'anchor': sections.anchor(item['id'])}
+        for item in (raw_sections or [])
+        if isinstance(item, dict) and isinstance(item.get('id'), str)
+    ]
+    eq_list = [
+        {'id': item['id'], 'title': item.get('title', ''), 'anchor': ref_anchor('eq', item['id'])}
+        for item in (data.get('equations') or [])
+        if isinstance(item, dict) and isinstance(item.get('id'), str)
+    ]
+    term_list = [
+        {'id': item['id'], 'term_zh': item.get('term_zh', ''), 'term_en': item.get('term_en', ''), 'anchor': ref_anchor('term', item['id'])}
+        for item in (data.get('terms') or [])
+        if isinstance(item, dict) and isinstance(item.get('id'), str)
+    ]
+    return {'sections': sec_list, 'equations': eq_list, 'terms': term_list}
+
+
+class _HtmlAnchorExtractor(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.sections = []
+        self.equations = []
+        self.terms = []
+        self._capture = None
+        self._buf = []
+
+    def handle_starttag(self, tag, attrs):
+        attr = dict(attrs)
+        aid = attr.get('id', '')
+        cls = attr.get('class', '')
+        if aid.startswith('topic-') and ('note-section' in cls or 'topic' in cls):
+            self.sections.append({'anchor': aid, 'title': ''})
+            self._capture = ('section', len(self.sections) - 1, None)
+        elif aid.startswith('eq-') and 'numbered-equation' in cls:
+            self.equations.append({'anchor': aid, 'title': attr.get('aria-label', '')})
+        elif aid.startswith('term-') and tag == 'tr':
+            self.terms.append({'anchor': aid, 'term': ''})
+            self._capture = ('term', len(self.terms) - 1, None)
+        elif self._capture and self._capture[2] is None:
+            if self._capture[0] == 'section' and tag == 'h2':
+                self._capture = ('section', self._capture[1], 'h2')
+                self._buf = []
+            elif self._capture[0] == 'term' and tag == 'th':
+                self._capture = ('term', self._capture[1], 'th')
+                self._buf = []
+
+    def handle_data(self, data):
+        if self._capture and self._capture[2] is not None:
+            self._buf.append(data)
+
+    def handle_endtag(self, tag):
+        if self._capture and self._capture[2] == tag:
+            kind, idx, _ = self._capture
+            val = ' '.join(''.join(self._buf).split())
+            if kind == 'section':
+                self.sections[idx]['title'] = val
+            else:
+                self.terms[idx]['term'] = val
+            self._capture = None
+            self._buf = []
+
+
+def list_anchors_from_file(path):
+    """Read anchor IDs directly from either a note draft JSON or a rendered note HTML file."""
+    target = Path(path)
+    raw = target.read_text(encoding='utf-8')
+    if target.suffix.lower() == '.json':
+        return collect_anchors(json.loads(raw))
+    parser = _HtmlAnchorExtractor()
+    parser.feed(raw)
+    return {'sections': parser.sections, 'equations': parser.equations, 'terms': parser.terms}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--input', required=True, help='Internal module draft, not a student input form')
+    parser.add_argument('--input', help='Internal module draft JSON (or - for stdin), not a student input form')
+    parser.add_argument('--list-anchors', help='Read-only: extract exact HTML anchor IDs from an existing note .json or .html file')
     parser.add_argument('--output', help='New .html scratch file outside shared records; existing paths are refused')
     parser.add_argument('--root', help='Existing course record root')
     parser.add_argument('--path', help='Course-relative notes HTML path')
@@ -280,7 +388,11 @@ def main():
     parser.add_argument('--lock-timeout', type=float, default=2.0)
     args = parser.parse_args()
     try:
-        source = Path(args.input)
+        if args.list_anchors:
+            print(json.dumps({'path': args.list_anchors, 'anchors': list_anchors_from_file(args.list_anchors)}, ensure_ascii=False))
+            return
+        if not args.input:
+            raise ValueError('--input is required unless using --list-anchors')
         if args.root is not None:
             if args.output or args.path is None or args.expected is None:
                 raise ValueError('Protected notes require --root --path --expected and no --output')
@@ -289,22 +401,26 @@ def main():
             if not args.output or args.path is not None or args.expected is not None:
                 raise ValueError('Use --output for a preview, or the full protected-output options')
             destination = Path(args.output)
-        if source.resolve() == destination.resolve() or (destination.exists() and source.samefile(destination)):
-            raise ValueError('Output must not overwrite source records')
-        source = source.resolve()
-        input_bytes = source.read_bytes()
+        if args.input == '-':
+            input_bytes = sys.stdin.read().encode('utf-8')
+            base_dir = Path.cwd()
+            source = None
+        else:
+            source = Path(args.input)
+            if source.resolve() == destination.resolve() or (destination.exists() and source.samefile(destination)):
+                raise ValueError('Output must not overwrite source records')
+            source = source.resolve()
+            input_bytes = source.read_bytes()
+            base_dir = source.parent
         data = json.loads(input_bytes.decode('utf-8'))
-        html = render(data, source.parent)
+        html = render(data, base_dir, dest_path=args.path if args.root is not None else None)
         if args.root is not None:
-            # Root-relative lesson index paths must work from any notes subdirectory.
-            prefix = '../' * (len(Path(args.path).parts) - 2)
-            for link in data.get('lesson_links', []):
-                html = html.replace('href="' + link['path'] + '"', 'href="' + prefix + link['path'] + '"')
             result = publish(args.root, args.path, args.expected, data, html, args.lock_timeout,
-                             input_path=source, input_sha256=records.digest(input_bytes))
+                             input_path=source, input_sha256=(records.digest(input_bytes) if source is not None else None))
+            result['anchors'] = collect_anchors(data)
         else:
             records.write_preview(destination, html.encode('utf-8'), '.html')
-            result = {'path': str(destination), 'preview': True}
+            result = {'path': str(destination), 'preview': True, 'anchors': collect_anchors(data)}
         print(json.dumps(result, ensure_ascii=False))
     except (OSError, ValueError, UnicodeError, TypeError, KeyError) as exc:
         parser.exit(2, str(exc) + '\n')

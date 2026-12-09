@@ -35,11 +35,14 @@
 主流程对正式课程任务实际调用 `scripts/course_delivery.py`，专业模块沿用同一run ID；独立承担正式交付的模块也采用本流程。内部request由主流程依据本次用户任务准备，不要求学生填表。先声明本轮必须完成的资料与产物，不能等失败后删掉要求来制造通过。
 
 ```text
-python3 <study-planner>/scripts/course_delivery.py begin --course-home <可见课程目录> --root <课程记录根> --activity <setup|intake|lesson|analysis|practice|notes> --request-json <本轮内部交付要求.json>
+python3 <study-planner>/scripts/course_delivery.py status --root <课程记录根>
+python3 <study-planner>/scripts/course_delivery.py begin --course-home <可见课程目录> --root <课程记录根> --activity <setup|intake|lesson|analysis|practice|feedback|quiz|notes|review|aside> --request-json <本轮内部交付要求.json>
 python3 <study-planner>/scripts/course_delivery.py finish --root <课程记录根> --run <begin返回的run ID>
 ```
 
-begin只记录本轮要求与相关文件原版本，不扫描无关资料。按对应模块保存实质内容后运行finish，由它核对并刷新索引和可见课程入口；同一run中不要再单独重建索引，以免版本混用。它核对本轮声明的真实文件、哈希及入口链接，不把旧文件存在、空目录或“已安排”当作本轮交付。缺项先由原职责补做再finish；仍有缺项就明确未完成，保留已完成教学和历史断点。笔记仍按已讲范围更新所属章节，不为过检查补造完整章节或学生回答。
+`status` 为纯只读轻量概览（不写锁文件、不创建元数据目录、不哈希任何原始资料），适合“继续学习”时一键检查是否存在未恢复的记录/移动 journal（存在时在 `recovery_specs` 与 `recovery_actions` 中给出带 `shlex.quote` 转义与绝对脚本路径的独立 `finish` / `abort` 恢复命令；若记录 journal 已进入中止锁则仅提供 `abort`）、固定 `inbox/` 是否有新文件、`exam/brief.md` 与内部明细是否已覆盖全部已登记试卷/习题、`current.md` 中的生效讲法约束（`active_teaching_constraints`）、待回访项（`revisit_items`）与临近考试日期（`exam_dates`），以及当前 `side-notes/`、产物数量与最近一次交付状态；对无 `materials.json` 的历史旧课同样可用。
+
+begin只记录本轮要求与相关文件原版本，不扫描无关资料（`--request-json -` 与 `finish --checkpoint-draft -` 均支持从 stdin 读入）。按对应模块保存实质内容后运行finish，由它核对并刷新索引和可见课程入口；同一run中不要再单独重建索引，以免版本混用。它核对本轮声明的真实文件、哈希及入口链接，不把旧文件存在、空目录或“已安排”当作本轮交付。缺项先由原职责补做再finish；仍有缺项就明确未完成，保留已完成教学和历史断点。笔记仍按已讲范围更新所属章节，不为过检查补造完整章节或学生回答。
 
 
 内部request示例（模块准备，学生无需填写）：
@@ -48,21 +51,34 @@ begin只记录本轮要求与相关文件原版本，不扫描无关资料。按
 {"sources":["/绝对路径/本次给出的课程资料"],"expected":[{"path":"lessons/L01.md","kind":"lesson","freshness":"new"},{"path":"notes/chapters/C01.html","kind":"notes","freshness":"new"}]}
 ```
 
-`setup`首次资料默认取已明确的course-home，自动要求course/materials/course-map/study-plan/current五份实际课程记录；`intake`未给sources时只取固定inbox本批文件。普通lesson/notes/analysis/practice不传sources，不清点整门课。`expected`列本次应交付的相对路径、kind与freshness：new/changed不能用旧文件充数；reuse只接受既往真实核验回执且来源版本一致的产物。按任务使用lesson、notes、prompt、solution、analysis_brief、analysis_detail、review等kind；material_ids只填本轮相关资料ID。lesson要求实质课堂与本章笔记，practice要求题干和作者解析，并核对实际检查点；analysis要求内部依据与可见简报。若用户只是临时答疑或尚未完成一课，选对应aside任务、保存真实断点，不伪造已完成章节。
+核心交付约束（按活动类型）：
 
-资料移动分类完毕后，先执行下面的资料交接核对，再交给相关教学/分析模块；它只核对本批资料，并实际生成可读的materials-index.md类型/章节索引与资料入口，不要求教学产物提前存在。资料核验返回required_handoffs：本批有习题/tutorial、mock、试卷或答案评分说明时，需交exam-analysis保存该批已读范围的brief及内部依据；没有考试日期也适用，但不要求读完全部试卷。最终finish仍检查整个本轮交付。
+- **资料批次（`setup` / `intake`）**：`setup` 默认取 `course-home`，自动要求 `course/materials/course-map/study-plan/current` 五份核心记录；`intake` 未传 `sources` 时只取固定 `inbox/`。普通教学/练习/分析/批改不传 `sources`，不清点整门课。
+- **产物声明（`expected`）**：列出相对路径、`kind` 与 `freshness`（`new`/`changed` 拒绝旧文件充数；`reuse` 须匹配既往核验回执与来源版本）。不改变主线进度的任务可传顶层 `keep_checkpoint: true` 或对 `current.md` 标 `freshness: "unchanged"`。
+- **授课与微课（`lesson`）**：常规 `lesson` 要求实质课堂（`lessons/*.md`）与本章笔记（`notes/*.html`）；若学生明确只有 **10–15 分钟**碎片时段需暂缓正式笔记，可在 `request` 中显式传 `"allow_deferred_notes": true` 仅交付本轮课堂记录并更新断点，把正式笔记顺延到自然停顿点。
+- **出题与批改（`practice` / `feedback`）**：出新题走 `practice`（同时声明题干 `questions/prompts/*.md` 与作者解析 `questions/solutions/*.md`）；**批改已有题目或回填交互测验反馈统一走 `--activity feedback`**，在 `request` 中传 `question_refs`（支持 `questions/` 与 `quizzes/`；多份反馈通过 `expected[].question_refs`、`question_refs[].feedback_path` 或唯一文件名绑定；每份测验须独立使用一份反馈文件）。普通题按来源核对；测验反馈逐份核对完整 12 位 `quiz_version=<12位哈希>` 与绑定题号（支持独立行、行内、表格或加粗写法，忽略围栏代码与 `>` 引用块）。旧版测验传 `legacy_quiz_version`，模糊/残缺拍照卷或无版本旧卷按 `unverified_quiz_version: true` 均以 `verified_with_pending` 保留原作答为待核对记录，不归入新版题目。
+- **其他活动**：`quiz` 要求 `quizzes/*.html`；`review` 要求 `reviews/*.html`；`analysis` 要求 `exam/brief.md` 与内部依据；临时答疑走 `aside` 写 `side-notes/*.md`。
+
+资料移动分类完毕后，先执行下面的资料交接核对，再交给相关教学/分析模块；它只核对本批资料，并实际生成可读的materials-index.md类型/章节索引与资料入口，不要求教学产物提前存在。**`setup` 与 `intake` 两条入口采用同一套核验口径**：按本批资料的 `id` 与 `sha256` 分别报告 `archive_status`（资料归档已完成/尚未完成）与 `analysis_handoff`（考试分析待更新/已更新）。凡本批包含 `exams`/`exercises`/`solutions`，`verify --materials-only` 会在 `required_handoffs` 列出本批资料 ID 与版本；`finish` 会与统计器共用 `exam_provenance.py` 同时核对 `exam/brief.md` 与 `exam/` 内部依据：（1）是否已更新或有匹配的历史覆盖回执，（2）是否包含实质分析正文/条目（先剥离来源注释与 Markdown 标题，再按现有占位词规则拒绝 `待补充`、`TODO`、`placeholder`、仅注释/仅标题、空 `papers: []` 或空 `questions: []`），（3）文件内是否通过 `<!-- exam-materials: [{"id":"...","sha256":"..."}] -->`（Markdown）或 `materials`/`papers[].material_id+material_sha256`（JSON）**显式声明了本批全部新资料 ID 与 SHA256**（允许多个内部明细文件分卷覆盖、合并后覆盖整批，但拒绝同一资料 ID 声明两个冲突的 SHA）——仅改旧简报排版但未声明新卷凭据也会被拦下（没有考试日期也适用，但不要求读完全部试卷）。另外，只要记录根下已存在 `materials.json`，续学未显式传入 `--materials-root` 时会自动采用清单中已登记的资料根，不再默认回退到 `course-home/资料/`。
 
 ```text
 python3 <study-planner>/scripts/course_delivery.py verify --root <课程记录根> --run <本轮run ID> --materials-only
 ```
 
-finish依据本次检查写delivery.md/delivery.json成功或失败回执；成功时生成course-home中的课程入口.html，给出总入口、inbox和真实产物链接。失败返回非零与漏项，保留失败回执，补做后对同一run重新finish。回执文件检查不代替逐式内容和显示核对。
+批改时在反馈正文中保留每道题的明确编号与作答记录。每份测验使用单独的反馈文件，同一批次可以核对多份。电子测验优先保留逐题导出行，纸卷记录卷首版本和实际印出的中性编号（`[Q01]`/`[PQ01]`…），普通题在正文标明题号。过往旧记录可用 Markdown `>` 引用隔离。批改写入 `practice/` 后直接执行 `finish`；需要调整主断点时把拟更新的完整实质 Markdown（拒绝空/占位词）保存在课程外草稿并传 `finish --checkpoint-draft <草稿路径>`（或 `-`）。只要本轮反馈无错误（`verified` 或 `verified_with_pending`），`finish` 会先校验草稿与新版 `index.html` 链接，再在同一记录批次原子提交新断点、索引与回执；若反馈存在未通过错误则延迟提交（`checkpoint_deferred: true`）并保留原 `current.md`。
+
+引用外部只读原资料时，可通过 `course_files.py init --materials-access read_only` 建立清单，并用 **`course_files.py register --root <课程记录根> --item-json <条目.json> --expected <SHA>`** 原地登记已有只读资料（不移动、不复制、不在原资料目录建任何子文件夹，从而使 `materials-index.md` 与 `status` 的 `exam_coverage` 同样可用）；也可直接用 `expected[].source_paths` 引用相关原文件。`setup/intake/import` 仅用于拥有归档权限的可写课程（旧清单可通过 `course_files.py set-access --root <根> --access <read_only|writable> --expected <SHA>` 显式迁移）。新建嵌套产出根时给 `init --course-home <课程家目录>`，使读取和导入沿用同一范围。
+
+`finish` 收尾核验要点：
+- **原子前置条件**：在回执原子提交的同一课程锁内通过 `write_bundle(..., preconditions=...)` 核对 `materials.json`、已发布索引、本轮交付产物及 `question_refs`；并发修改时保留新内容并返回 `retryable_conflict: true`。
+- **本地链接防逃逸核验**：校验本轮 HTML 产物的相对链接与 `#锚点` 是否存在且不逃逸课程根目录（拒绝绝对路径、协议相对路径与软链穿越）。
+- **门户与首页布局**：成功时生成带 CSP 头的 `课程入口.html` 与 `index.html`/`index.md`（顶部展示「续学断点」卡片与可选临近考试/待回访提示，随后优先呈现笔记/测验/题解等核心学习产出，资料分类与章节索引可折叠收纳）。失败返回非零与漏项，补做后对同一 `run` 重新 `finish`。
 
 该入口被调用后才有可核验结果；Skill文字、检查器或成功回执不能强迫任意聊天自行调用它。未实际运行不得声称检查通过。验证文件交付不证明数学正确、来源理解正确或学生掌握；教学内容、图像与实际渲染仍按各模块核对。流程评估应查看普通自然语言请求下的实际工具轨迹与文件结果，不只查规则是否存在。
 
-## 首次指定资料全部整理后再教学
+## 可归档批次整理后再教学（单讲义/只读试学见上文）
 
-首次先列出用户本次指定全部原始文件与资料目录；只清点这些来源，不扩大到下载目录、主目录或其他课程。使用 `scripts/course_files.py` 初始化资料清单，并移动本批资料到资料区、登记类型和章节索引、建固定inbox；完成该批结果核验后再交给教学、考试分析或题目模块。这里的“全部”是当前已提供批次，不是整学期必须上传齐全，也不是首讲前读完全部正文。
+仅适用于用户要求建立课程资料箱或交出一批待整理资料的场景（若仅指定单份讲义试学或保留原目录只读引用，按上文 `init --materials-access read_only` + `register` 或 `source_paths` 直接起步即可，无需先搬移原资料）。首次先列出用户本次指定全部原始文件与资料目录；只清点这些来源，不扩大到下载目录、主目录或其他课程。使用 `scripts/course_files.py` 初始化资料清单，并移动本批资料到资料区、登记类型和章节索引、建固定inbox；完成该批结果核验后再交给教学、考试分析或题目模块。这里的“全部”是当前已提供批次，不是整学期必须上传齐全，也不是首讲前读完全部正文。
 
 ```text
 python3 <study-planner>/scripts/course_files.py init --root <课程记录根> --materials-root <可见course-home/资料> --course <课程ID> --source-root <本次指定原资料目录>
@@ -113,7 +129,7 @@ materials.json是同一文件清单；materials-index.md是派生类型/章节�
 | materials-index.md | 同一资料的类型与章节定位 | 规划派生 |
 | lessons/ | 实质课堂原记录 | 教师/主流程 |
 | notes/（主要chapters/；lessons/可选；exports/按需） | 完整章笔记、完成课程后的整课整理与按需PDF | 笔记模块 |
-| questions/prompts/、questions/solutions/ | 对应稳定ID的题干与作者解析 | 题目模块 |
+| questions/prompts/、questions/solutions/、quizzes/ | 对应稳定ID的题干与作者解析，以及备考交互测验/闪卡 HTML | 题目模块 |
 | practice/ | 实际作答、帮助与反馈 | 规划 |
 | reviews/ | 已做题或已展示解析的阅读集 | 规划 |
 | exam/brief.md | 实际范围、知识点、题型、能力和缺口的简报 | 分析模块，与证据同批更新 |

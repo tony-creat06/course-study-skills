@@ -178,6 +178,7 @@ class ReviewCliPathTests(unittest.TestCase):
         destination = self.base / 'preview.html'
         result = self.run_cli(destination)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['items'], 1)
         self.assertTrue(destination.read_text(encoding='utf-8').startswith('<!doctype html>'))
         self.assertEqual((self.source.read_bytes(), self.source.stat().st_mtime_ns), before)
 
@@ -254,6 +255,65 @@ class MathematicalDeliveryTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
             self.assertEqual(json.loads(result.stdout)['files'][0]['issues'][0]['kind'], 'missing-backslash')
+
+
+class ReviewUiTests(unittest.TestCase):
+    def test_review_ui_attrs_csp_and_no_eyebrow_kicker(self):
+        item = {
+            'id': 'q-ui-1',
+            'title': 'Ui Verification Question',
+            'source': '2024 Exam Q2',
+            'question_html': '<p>Solve <math><mi>x</mi><mo>+</mo><mn>1</mn><mo>=</mo><mn>2</mn></math>.</p>',
+            'solution_html': '<p><math><mi>x</mi><mo>=</mo><mn>1</mn></math>.</p>',
+            'personal_review': 'Checked sign carefully.',
+            'evidence': {'assistance': 'hint', 'outcome': 'partial'},
+        }
+        html = review.render({'course': 'PHAS0042', 'unit': 'Unit 2', 'items': [item]}, ROOT)
+        self.assertIn('data-outcome="partial"', html)
+        self.assertIn('data-assistance="hint"', html)
+        self.assertIn("script-src &#x27;sha256-", html)
+        self.assertIn('遮住解析重做', html)
+        self.assertNotIn('class="eyebrow"', html)
+        repro_item = dict(item, id='q-ui-repro', evidence={'assistance': 'none', 'outcome': 'correct', 'reproduction': True})
+        repro_html = review.render({'course': 'PHAS0042', 'unit': 'Unit 2', 'items': [repro_item]}, ROOT)
+        self.assertIn('data-reproduction="true"', repro_html)
+        with self.assertRaisesRegex(ValueError, 'Unsupported element: figure'):
+            review.render_fragment('<figure><p>x</p></figure>', ROOT)
+
+    def test_check_math_handles_double_backslash_parity_nested_backticks_and_inline_skills(self):
+        self.assertEqual(math.check(r'$$a = b\\$$'), [])
+        self.assertEqual(math.check(r'\[a = b\\\]'), [])
+        self.assertEqual(math.check(r'先用 $course-study 补讲，再回 $study-planner 安排。'), [])
+        self.assertEqual(math.check('```md\n```python\n$not_math\n```\n'), [])
+        self.assertEqual(math.check('``code ` `` and plain text'), [])
+        braces = math.check(r'$$a\\}$$')
+        self.assertTrue(any(i['kind'] == 'unbalanced-brace' for i in braces), braces)
+
+    def test_review_mathml_core_tags_raw_text_guard_and_protected_suffix(self):
+        iso = '<p><math><mmultiscripts><mi>C</mi><none/><none/><mprescripts/><mn>6</mn><mn>14</mn></mmultiscripts></math></p>'
+        self.assertIn('<mmultiscripts>', review.render_fragment(iso, ROOT))
+        with self.assertRaisesRegex(ValueError, 'Unsupported element: mfenced'):
+            review.render_fragment('<p><math><mfenced><mi>x</mi></mfenced></math></p>', ROOT)
+        bad_item = {
+            'id': 'q-raw', 'title': r'Solve $\frac{1}{2}$', 'source': 'Test',
+            'question_html': '<p>Q</p>', 'solution_html': '<p>S</p>',
+            'personal_review': 'Ok.', 'evidence': {'assistance': 'none', 'outcome': 'correct'},
+        }
+        with self.assertRaisesRegex(ValueError, 'Raw LaTeX'):
+            review.render({'course': 'C', 'unit': 'U', 'items': [bad_item]}, ROOT)
+        with tempfile.TemporaryDirectory() as td:
+            draft = Path(td) / 'r.json'
+            good_item = dict(bad_item, title='Clean title')
+            draft.write_text(json.dumps({'course': 'C', 'unit': 'U', 'items': [good_item]}), encoding='utf-8')
+            root = Path(td) / 'course'
+            root.mkdir()
+            proc = subprocess.run(
+                [sys.executable, '-B', str(ROOT / 'skills/study-planner/scripts/render_review.py'),
+                 '--input', str(draft), '--root', str(root), '--path', 'current.md', '--expected', 'absent'],
+                text=True, capture_output=True,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn('reviews/', proc.stderr)
 
 
 if __name__ == '__main__':

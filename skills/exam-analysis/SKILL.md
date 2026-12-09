@@ -9,17 +9,17 @@ description: Analyze past papers, marking schemes and current requirements into 
 
 ## 边界与范围核验
 
-1. **启用与路径**：遵循[共同记录约定](../study-planner/references/coordination.md)的系统课程范围；明确点名本 Skill 时可单独分析指定试卷。新课须先由主流程完成资料移动归档与索引后再进入分析；资料变化时只刷新受影响部分，普通续学不重扫全课。输出写入可见课程根下 `exam/`（`analyst` 角色），严禁写入 `.codex/` 或全局 Skill 目录。
-2. **核对现行要求**：沿用已知课程身份、学年与考核形式；分别记录封面日期、适用学年与文件名，明确区分正式真题、mock、练习卷与老师 revision/公式表/评分说明，不把旧卷自动当成现行要求，也不用近期未考排除必学内容。缺关键信息从材料核对，确实无法判断才问一个问题。
+1. **启用与路径**：遵循[共同记录约定](../study-planner/references/coordination.md)的系统课程范围；明确点名本 Skill 时可单独分析指定试卷。可归档的新卷先由主流程归档并运行 `verify --materials-only`，按本批资料 ID 与版本更新 `exam/`。引用只读原卷时，核对本次使用的原文件并以 `source_paths` 记录依据，无需归档。普通续学按当前范围检查。新建课程严禁写入 `.codex/` 等隐藏目录，已确认的历史旧课允许沿原课程根继续写入 `exam/`（`analyst` 角色），全局 Skill 目录始终禁止写入。
+2. **核对现行要求与来源口径**：沿用已知课程身份、学年与考核形式；分别记录封面日期、适用学年与文件名，明确区分正式真题、mock、练习卷与老师 revision/公式表/评分说明，并在结论中显式区分 **`现年要求` / `某份老师题` / `从讲义改编` / `未核实`**；任何“不考 / 删减”的排除结论均须限定在对应适用学年，不把旧卷或单一年份说明跨学年泛化，也不用近期未考排除必学内容。缺关键信息从材料核对，确实无法判断才问一个问题。
 
 ## 逐题理解与统计规范
 
-1. **真实阅读与疑点规则**：按年逐题核对题干条件、小问依赖、公式图示与分值；文字抽取不足时查看原页，区分“登记范围”与“全文已审阅”。公式/版本存疑或原页不可读时按[共同核对规则](../course-study/references/source-checks.md)处理，不替乱码修出未经确认的版本。
+1. **真实阅读、视觉核对与疑点规则**：按年逐题核对题干条件、小问依赖、公式图示与分值；遇到纯扫描/无文本层或抽取结果可疑错漏的页面，必须直接查看原页视觉核对或重新验算，明确区分“登记范围”与“全文已审阅”。公式/版本存疑或原页不可读时按[共同核对规则](../course-study/references/source-checks.md)处理，不替乱码修出未经确认的版本。
 2. **优先顺序与去重统计**：近期两三年真题定风格，老师习题定课程重点，更早真题作次要参考；资料极少时诚实说明证据范围，不编造趋势或押题概率。按[分析数据与统计](references/analysis.md)保留结构化题目 JSON、`exam/profile.md` 与面向学生的 `exam/brief.md`：
    - 宏观分布按大题主要主题去重，小问覆盖可重叠但分值不重复分配，联合考点保留联合分值。
    - 写清统计单位、分母、已分析范围、未分类项与选答结构影响；`scripts/summarize_exam.py` **只对已理解并标注的 JSON 计数**，不自动读 PDF 或判题意，运行后须核对题数/分值并保留未分类项。
 
 ## 原子发布与跨模块交接
 
-1. **批次原子发布**：在课程外准备关联的题目记录、profile、统计与 `exam/brief.md`，用 `course_records.py bundle --role analyst` 整批提交到 `exam/`，再用 `read-set` 回读同一版本交付；禁止逐个覆盖后宣称整份分析已发布。`brief.md` 只概括已分析范围、题型、能力与缺口，不剧透未展示完整答案或内部审查细节。
-2. **交付与复用**：沿用主流程 `run ID`（独立正式分析先跑 `course_delivery.py begin`），完成后交规划刷新入口并运行 `finish`；无新资料或范围变化时直接复用已有有效分析。按[考试依据交接](../study-planner/references/exam-handoff.md)向规划/教学/出题交付带范围的分值线索、能力链例证与 `state/define/explain` 参考表达，供 `study-notes` 按真实范围采纳。
+1. **批次原子发布与资料覆盖凭据**：在课程外准备关联的题目记录、profile、统计与 `exam/brief.md`，并在 `exam/brief.md` 及内部依据中显式声明本次实际纳入分析的资料 ID 与 SHA256（Markdown 使用学生不可见的 `<!-- exam-materials: [{"id":"M-...","sha256":"<64位SHA256>"}] -->` 注释，JSON 使用顶层 `materials` 数组或 `papers[].material_id`/`material_sha256`；仅改排版而不声明新卷凭据不能通过交付核验）。用 `course_records.py bundle --role analyst` 整批提交到 `exam/`，再用 `read-set` 回读同一版本交付；禁止逐个覆盖后宣称整份分析已发布。`brief.md` 只概括已分析范围、题型、能力与缺口，不剧透未展示完整答案或内部审查细节。
+2. **交付与复用**：沿用主流程 `run ID`（独立正式分析先跑 `course_delivery.py begin`），完成后交规划刷新入口并运行 `finish`；无新资料或范围变化时直接复用已有有效分析。按[考试依据交接](../study-planner/references/exam-handoff.md)向规划/教学/出题交付带范围的分值线索、能力链例证、`state/define/explain` 参考表达，以及当资料包含官方 `solutions/`、worked examples 或 marking scheme 时提取的**老师解法与评分风格画像**（官方符号约定、惯用起手式与显性采分/扣分点），供教学、出题、批改与 `study-notes` 按真实范围采纳。

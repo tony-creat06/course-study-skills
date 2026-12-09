@@ -6,17 +6,39 @@ from html import escape
 import json
 from pathlib import Path
 import re
+from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 
 
 ASSETS = Path(__file__).resolve().parents[1] / 'assets'
 ROOT_FIELDS = {'schema_version', 'course', 'unit', 'kind', 'scope', 'sources',
-               'items', 'lesson_links', 'coverage', 'intro_html', 'terms', 'equations'}
+               'items', 'lesson_links', 'coverage', 'intro_html', 'terms', 'equations', 'quiz'}
 REQUIRED_ITEM_FIELDS = {'id', 'title', 'source', 'source_refs', 'body_html', 'summary_html'}
 ITEM_FIELDS = REQUIRED_ITEM_FIELDS | {'aliases', 'related', 'recall', 'hints',
                                      'answer_html', 'supplement_html', 'supplement_title',
                                      'exam_basis', 'exam_reference'}
 BASES = {'requirement': '课程明确要求', 'past-paper': '真题中出现过', 'reference': '自拟参考表达'}
+QUIZ_REQUIRED = {'id', 'section_id', 'source_refs', 'prompt_html', 'options', 'explanation_html'}
+QUIZ_FIELDS = QUIZ_REQUIRED | {'hints'}
+QUIZ_OPTION_FIELDS = {'id', 'html', 'correct', 'rationale_html'}
+
+ICONS = {
+    'sun': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+    'printer': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>',
+    'up': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>',
+    'message': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+}
+
+
+def _safe_lesson_link_path(path):
+    if (not isinstance(path, str) or not path.strip() or not path.endswith('.html')
+            or path.startswith('/') or '\\' in path or urlsplit(path).scheme
+            or any(ch in path for ch in '?#<>"\' \t\r\n')):
+        raise ValueError('Lesson links must be local HTML paths inside notes')
+    rel = Path(path)
+    if rel.is_absolute() or '..' in rel.parts or any(p.startswith('.') for p in rel.parts):
+        raise ValueError('Lesson links must be local HTML paths inside notes')
+    return path
 
 
 def prepare(data, base, source_list, fragment, text, content):
@@ -42,7 +64,10 @@ def prepare(data, base, source_list, fragment, text, content):
         references = reference_module.Registry(data, items, source_paths, base, fragment, text, content.anchor)
 
     def section_fragment(value, section_id, field):
-        return references.fragment(value, section_id, field) if references else fragment(value, base)
+        if references:
+            return references.fragment(value, section_id, field)
+        lbl = (str(section_id) + '.' + field) if section_id else field
+        return fragment(value, base, label=lbl, forbid_links=(field == 'quiz_option_html'))
 
     seen, prepared = set(), []
     for item in items:
@@ -115,16 +140,87 @@ def prepare(data, base, source_list, fragment, text, content):
     for link in lesson_links:
         if not isinstance(link, dict) or set(link) != {'title', 'path'}:
             raise ValueError('Lesson links require title and path')
-        path = link['path']
-        if not isinstance(path, str) or not re.fullmatch(r'[A-Za-z0-9_\-/]+\.html', path) or '..' in Path(path).parts or Path(path).is_absolute():
-            raise ValueError('Lesson links must be local HTML paths inside notes')
+        path = _safe_lesson_link_path(link['path'])
         links.append('<li><a href="' + escape(path, quote=True) + '">' + text(link['title'], 'lesson link title') + '</a></li>')
     intro = section_fragment(data['intro_html'], None, 'intro_html') if 'intro_html' in data else ''
+    section_by_id = {entry['item']['id']: entry['item'] for entry in prepared}
+    quiz_items = []
+    if 'quiz' in data:
+        raw_quiz = data['quiz']
+        if not isinstance(raw_quiz, list):
+            raise ValueError('quiz must be a list of concept checks')
+        seen_quiz = set()
+        for q in raw_quiz:
+            if not isinstance(q, dict) or not QUIZ_REQUIRED <= set(q) or set(q) - QUIZ_FIELDS:
+                raise ValueError('Quiz items require id, section_id, source_refs, prompt_html, options and explanation_html')
+            qid = text(q['id'], 'quiz id')
+            if qid in seen_quiz:
+                raise ValueError('Duplicate quiz id')
+            seen_quiz.add(qid)
+            sid = q['section_id']
+            if not isinstance(sid, str) or sid not in section_by_id:
+                raise ValueError('Quiz section_id must identify an included section')
+            qrefs = q['source_refs']
+            if not isinstance(qrefs, list) or not qrefs or any(not isinstance(r, str) or r not in source_paths for r in qrefs):
+                raise ValueError('Quiz source_refs must identify declared feedback')
+            if not set(qrefs) & set(section_by_id[sid]['source_refs']):
+                raise ValueError('Quiz item and its section must share feedback provenance')
+            raw_opts = q['options']
+            if not isinstance(raw_opts, list) or not 2 <= len(raw_opts) <= 6:
+                raise ValueError('Quiz options must contain 2 to 6 items')
+            seen_opt = set()
+            options = []
+            correct_count = 0
+            for opt in raw_opts:
+                if not isinstance(opt, dict) or set(opt) != QUIZ_OPTION_FIELDS:
+                    raise ValueError('Quiz option requires id, html, correct and rationale_html')
+                oid = text(opt['id'], 'quiz option id')
+                if oid in seen_opt:
+                    raise ValueError('Duplicate quiz option id')
+                seen_opt.add(oid)
+                if type(opt['correct']) is not bool:
+                    raise ValueError('Quiz option correct must be boolean')
+                if opt['correct']:
+                    correct_count += 1
+                options.append({
+                    'id': oid,
+                    'html': section_fragment(opt['html'], sid, 'quiz_option_html'),
+                    'correct': opt['correct'],
+                    'rationale': section_fragment(opt['rationale_html'], sid, 'quiz_rationale_html'),
+                })
+            if correct_count != 1:
+                raise ValueError('Note concept quiz requires exactly 1 correct option')
+            qhints = []
+            if 'hints' in q:
+                if not isinstance(q['hints'], list) or not 1 <= len(q['hints']) <= 3:
+                    raise ValueError('Quiz hints must contain 1 to 3 items')
+                for h in q['hints']:
+                    if not isinstance(h, dict) or set(h) != {'title', 'html'}:
+                        raise ValueError('Quiz hints must contain title/html objects')
+                    qhints.append((text(h['title'], 'quiz hint title'), section_fragment(h['html'], sid, 'quiz_hint_html')))
+            quiz_items.append({
+                'id': qid,
+                'section_id': sid,
+                'prompt': section_fragment(q['prompt_html'], sid, 'quiz_prompt_html'),
+                'options': options,
+                'hints': qhints,
+                'explanation': section_fragment(q['explanation_html'], sid, 'quiz_explanation_html'),
+            })
+    term_counts = {}
+    eq_counts = {}
     if references:
         references.finish()
+        for term in references.terms.values():
+            sid = term['section_id']
+            term_counts[sid] = term_counts.get(sid, 0) + 1
+        for eq in references.equations.values():
+            sid = eq['section_id']
+            eq_counts[sid] = eq_counts.get(sid, 0) + 1
     return dict(title=title, scope=scope, sources=sources, coverage=coverage,
                 sections=prepared, lesson_links=links, intro=intro,
-                terminology=references.glossary_html() if references else '')
+                terminology=references.glossary_html() if references else '',
+                term_counts=term_counts, eq_counts=eq_counts,
+                quiz=quiz_items)
 
 
 def validate_for_publish(data, source_list, text, content, helper, raw_math):
@@ -135,10 +231,9 @@ def validate_for_publish(data, source_list, text, content, helper, raw_math):
     here; rendering resolves and checks those files before embedding them.
     """
     validator = helper('lecture_publish_fragments', 'render_review.py')
-    validator.HTML_TAGS.update({'figure', 'figcaption', 'caption'})
-    validator.MATH_ATTRS.add('form')
-    for tag in validator.HTML_TAGS:
-        validator.HTML_ATTRS[tag] = validator.HTML_ATTRS.get(tag, set()) | {'lang'}
+    note_html_tags = set(validator.HTML_TAGS) | {'figure', 'figcaption', 'caption'}
+    note_math_attrs = set(validator.MATH_ATTRS) | {'form'}
+    note_html_attrs = {tag: (set(validator.HTML_ATTRS.get(tag, set())) | {'lang'}) for tag in note_html_tags}
 
     image_spec = importlib.util.spec_from_file_location('publish_note_images', Path(__file__).with_name('note_images.py'))
     images = importlib.util.module_from_spec(image_spec)
@@ -147,17 +242,18 @@ def validate_for_publish(data, source_list, text, content, helper, raw_math):
     def image_path(value, _base):
         return images.validate_reference(value)
 
-    validator.image_data = image_path
-
-    def check_fragment(value, base):
-        rendered = validator.render_fragment(value, base)
-        wrapper = ET.fromstring('<fragment>' + value + '</fragment>')
-        for element in wrapper.iter():
-            if 'form' in element.attrib and (validator.local_tag(element.tag) != 'mo' or element.attrib['form'] not in {'prefix', 'infix', 'postfix'}):
-                raise ValueError('MathML form is limited to prefix/infix/postfix on mo')
-        if raw_math(''.join(wrapper.itertext())):
-            raise ValueError('Raw LaTeX detected, including code blocks; use MathML')
-        return rendered
+    def check_fragment(value, base, *, label=None, forbid_links=False):
+        return validator.render_fragment(
+            value, base,
+            html_tags=note_html_tags,
+            html_attrs=note_html_attrs,
+            math_attrs=note_math_attrs,
+            image_loader=image_path,
+            strict_code_math=True,
+            check_mo_form=True,
+            forbid_links=forbid_links,
+            label=label,
+        )
 
     prepare(data, Path('.'), source_list, check_fragment, text, content)
 
@@ -187,7 +283,13 @@ def render(data, base, source_list, fragment, text, content):
         summaries.append('<section class="summary-section"><h2>' + section['title'] + '</h2>' + section['summary'] + '<p>' + back_link(anchor, '阅读这一节的完整解释') + '</p></section>')
         if section['prompts']:
             # A neutral label keeps an answer-bearing section title out of recall prompts.
-            task = '<section class="recall-task"><h2>回忆 ' + str(len(recall_tasks) + 1) + '</h2><ol>' + ''.join('<li>' + prompt + '</li>' for prompt in section['prompts']) + '</ol>'
+            recall_ver = hashlib.sha256(
+                json.dumps(
+                    {'prompts': section['prompts'], 'answer': section['answer'], 'hints': section['hints']},
+                    ensure_ascii=False, sort_keys=True, separators=(',', ':'),
+                ).encode('utf-8')
+            ).hexdigest()[:12]
+            task = '<section class="recall-task" data-recall-id="' + escape(item['id'], quote=True) + '" data-recall-version="' + recall_ver + '" data-recall-title="' + escape(item['title'].strip(), quote=True) + '" data-recall-source="' + escape(item['source'].strip(), quote=True) + '"><h2>回忆 ' + str(len(recall_tasks) + 1) + '</h2><ol>' + ''.join('<li>' + prompt + '</li>' for prompt in section['prompts']) + '</ol>'
             if section['hints']:
                 hint_ids = []
                 task += '<div class="hint-set">'
@@ -198,7 +300,9 @@ def render(data, base, source_list, fragment, text, content):
                 task += '<button type="button" data-reveal-hint="' + hint_ids[0] + '" aria-controls="' + ' '.join(hint_ids) + '" aria-expanded="false">看一条提示</button></div>'
             if section['answer']:
                 task += '<details class="answer"><summary>核对参考答案</summary><div>' + section['answer'] + '</div></details>'
-            task += '<p>' + back_link(anchor, '回到正文核对') + '</p></section>'
+            task += '<div class="recall-task-foot">' + back_link(anchor, '回到正文核对')
+            task += '<div class="recall-triage" role="group" aria-label="本次回忆自评"><button type="button" class="ghost-btn tutor-ask-btn" data-note-tutor-prompt>' + ICONS['message'] + '<span>复制追问给 AI 教师</span></button><button type="button" class="triage-btn" data-recall-mark="review">需再回看</button><button type="button" class="triage-btn" data-recall-mark="known">顺畅复述</button></div></div>'
+            task += '<textarea class="tutor-prompt-fallback" data-note-tutor-fallback rows="3" readonly hidden aria-label="可复制给 AI 教师的回忆追问提示词"></textarea></section>'
             recall_tasks.append(task)
     if prepared['terminology']:
         full.append(prepared['terminology'])
@@ -210,7 +314,81 @@ def render(data, base, source_list, fragment, text, content):
                for entry in prepared['coverage'] if entry['status'] in {'omitted', 'unresolved'}]
     if pending:
         full.append('<section class="pending"><h2>本次未展开的内容</h2><ul>' + ''.join(pending) + '</ul></section>')
-    recall_html = ''.join(recall_tasks) or '<p>本次没有单独整理回忆题。可阅读正文或切换到精简视图复习。</p>'
+    if recall_tasks:
+        recall_html = (
+            '<div class="recall-bar">'
+            '<div class="segmented" role="group" aria-label="回忆浏览方式">'
+            '<button type="button" class="seg-btn" data-recall-layout="list" aria-pressed="true">列表浏览</button>'
+            '<button type="button" class="seg-btn" data-recall-layout="deck" aria-pressed="false">闪卡专注</button>'
+            '</div>'
+            '<div class="recall-meta">'
+            '<span class="recall-progress" data-recall-progress>0 / ' + str(len(recall_tasks)) + ' 顺畅复述</span>'
+            '<button type="button" class="ghost-btn" data-recall-filter="review" aria-pressed="false">只看需再回看</button>'
+            '</div>'
+            '</div>'
+            '<p class="recall-honest-note">本页自查仅用于本次复习，不记作课程掌握。</p>'
+            '<div class="recall-deck">' + ''.join(recall_tasks) + '</div>'
+            '<div class="recall-deck-nav" data-recall-deck-nav hidden>'
+            '<button type="button" class="ghost-btn" data-recall-prev>上一张 (←)</button>'
+            '<span class="recall-deck-pos" data-recall-deck-pos>1 / ' + str(len(recall_tasks)) + '</span>'
+            '<button type="button" class="ghost-btn" data-recall-next>下一张 (→)</button>'
+            '</div>'
+        )
+    else:
+        recall_html = '<p>本次没有单独整理回忆题。可阅读正文或切换到精简视图复习。</p>'
+    quiz_panel_html = ''
+    quiz_button_html = ''
+    if prepared['quiz']:
+        quiz_button_html = '<button type="button" class="seg-btn" data-view-choice="quiz" aria-pressed="false">概念自测</button>'
+        quiz_cards = []
+        letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+        for qnum, q in enumerate(prepared['quiz'], 1):
+            sec_anchor = content.anchor(q['section_id'])
+            sec_title = by_id[q['section_id']]['title']
+            opts_html = []
+            for oidx, opt in enumerate(q['options']):
+                marker = letters[oidx] if oidx < len(letters) else str(oidx + 1)
+                opts_html.append(
+                    '<div class="nq-opt" data-nq-opt="' + opt['id'] + '" data-correct="' + ('true' if opt['correct'] else 'false') + '">'
+                    '<button type="button" class="nq-opt-btn" data-nq-pick aria-pressed="false">'
+                    '<span class="nq-key" aria-hidden="true">' + marker + '</span>'
+                    '<span class="nq-label">' + opt['html'] + '</span>'
+                    '<span class="nq-badge" data-nq-badge hidden></span>'
+                    '</button>'
+                    '<div class="nq-rationale" data-nq-rationale hidden>' + opt['rationale'] + '</div>'
+                    '</div>'
+                )
+            qhints_html = ''
+            if q['hints']:
+                hint_divs = ''.join('<div class="hint" hidden><h4>' + ht + '</h4>' + hh + '</div>' for ht, hh in q['hints'])
+                qhints_html = '<div class="nq-hints">' + hint_divs + '<button type="button" class="ghost-btn" data-nq-hint>看一条提示</button></div>'
+            quiz_cards.append(
+                '<section class="note-quiz-item" data-nq-item data-nq-id="' + q['id'] + '">'
+                '<div class="nq-head"><span class="nq-num">第 ' + str(qnum) + ' 题</span><span class="nq-sec">' + sec_title + '</span></div>'
+                '<div class="nq-prompt">' + q['prompt'] + '</div>'
+                + qhints_html +
+                '<div class="nq-options">' + ''.join(opts_html) + '</div>'
+                '<div class="nq-explain" data-nq-explain hidden>'
+                '<p class="nq-verdict" data-nq-verdict role="status"></p>'
+                '<div class="nq-explain-body">' + q['explanation'] + '</div>'
+                '<div class="nq-explain-foot">' + back_link(sec_anchor, '回到正文核对') + '<button type="button" class="ghost-btn tutor-ask-btn" data-note-tutor-prompt>' + ICONS['message'] + '<span>复制追问给 AI 教师</span></button></div>'
+                '<textarea class="tutor-prompt-fallback" data-note-tutor-fallback rows="3" readonly hidden aria-label="可复制给 AI 教师的自测追问提示词"></textarea>'
+                '</div>'
+                '</section>'
+            )
+        quiz_panel_html = (
+            '<div class="view-panel" data-panel="quiz" hidden>'
+            '<div class="nq-bar">'
+            '<span class="nq-score" data-nq-score>已完成 0 / ' + str(len(prepared['quiz'])) + '</span>'
+            '<div class="nq-actions">'
+            '<button type="button" class="ghost-btn" data-nq-retry-missed>只重做错题</button>'
+            '<button type="button" class="ghost-btn" data-nq-show-all hidden>显示全部题目</button>'
+            '<button type="button" class="ghost-btn" data-nq-reset>重置自测</button>'
+            '</div>'
+            '</div>'
+            + ''.join(quiz_cards) +
+            '</div>'
+        )
     css = (ASSETS / 'lecture.css').read_text(encoding='utf-8')
     script = (ASSETS / 'lecture.js').read_text(encoding='utf-8')
     script_hash = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
@@ -218,8 +396,60 @@ def render(data, base, source_list, fragment, text, content):
     versions = json.dumps(prepared['sources'], ensure_ascii=False)
     mapping = json.dumps(prepared['coverage'], ensure_ascii=False)
     intro = '<div class="intro">' + prepared['intro'] + '</div>' if prepared['intro'] else ''
-    controls = '<div class="toolbar"><div class="view-switch" role="group" aria-label="阅读视图"><button type="button" data-view-choice="full" aria-pressed="true">完整正文</button><button type="button" data-view-choice="summary" aria-pressed="false">精简复习</button><button type="button" data-view-choice="recall" aria-pressed="false">回忆</button></div><button type="button" id="print-notes">打印 / 保存 PDF</button></div>'
-    search = '<details id="reading-tools"><summary>查找正文</summary><label for="chapter-search">关键词</label><input id="chapter-search" type="search" placeholder="中文、英文术语或正文关键词" autocomplete="off"/><p id="search-status" role="status" aria-live="polite">输入关键词筛选正文小节；清空搜索可恢复全文。</p></details>'
+    controls = (
+        '<div class="toolbar">'
+        '<div class="view-switch segmented" role="group" aria-label="阅读视图">'
+        '<button type="button" class="seg-btn" data-view-choice="full" aria-pressed="true">完整正文</button>'
+        '<button type="button" class="seg-btn" data-view-choice="summary" aria-pressed="false">精简复习</button>'
+        '<button type="button" class="seg-btn" data-view-choice="recall" aria-pressed="false">回忆</button>'
+        + quiz_button_html +
+        '</div>'
+        '<div class="toolbar-utilities">'
+        '<div class="font-controls" role="group" aria-label="字号调节">'
+        '<button type="button" class="util-btn" id="font-dec" aria-label="减小字号">A-</button>'
+        '<button type="button" class="util-btn" id="font-inc" aria-label="增大字号">A+</button>'
+        '</div>'
+        '<button type="button" class="util-btn" id="theme-toggle" aria-pressed="false">' + ICONS['sun'] + '<span>深色</span></button>'
+        '<button type="button" class="util-btn" id="print-notes">' + ICONS['printer'] + '<span>打印 / 保存 PDF</span></button>'
+        '</div>'
+        '</div>'
+    )
+    search = '<details id="reading-tools"><summary>查找正文 (⌘K)</summary><label for="chapter-search">关键词</label><input id="chapter-search" type="search" placeholder="中文、英文术语或正文关键词" autocomplete="off"/><p id="search-status" role="status" aria-live="polite">输入关键词筛选正文小节；清空搜索可恢复全文。</p></details>'
     sidebar = '<aside class="sidebar"><details id="chapter-contents" open><summary>正文目录</summary><nav id="chapter-nav" aria-label="笔记目录"><ul>' + ''.join(toc) + '</ul></nav></details></aside>'
-    panels = '<div id="chapter-content"><article class="view-panel" data-panel="full">' + ''.join(full) + '</article><div class="view-panel" data-panel="summary" hidden>' + ''.join(summaries) + '</div><div class="view-panel" data-panel="recall" hidden>' + recall_html + '</div></div>'
-    return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="' + escape(csp, quote=True) + '"><meta name="feedback-versions" content="' + escape(versions, quote=True) + '"><meta name="note-coverage" content="' + escape(mapping, quote=True) + '"><title>' + prepared['title'] + '</title><style>' + css + '</style></head><body data-view="full"><a class="skip-link" href="#chapter-content">跳到笔记正文</a><main class="notebook"><header class="chapter-header"><h1>' + prepared['title'] + '</h1><p class="subtitle">' + prepared['scope'] + '</p>' + intro + controls + search + '</header><div class="page-layout">' + sidebar + panels + '</div><footer class="chapter-footer"><p>可离线阅读。打印时包含完整正文和补充说明；结束打印后恢复原来的阅读视图。</p></footer></main><script>' + script + '</script></body></html>'
+    term_counts = prepared.get('term_counts', {})
+    eq_counts = prepared.get('eq_counts', {})
+    has_structure = any(s['item'].get('related') for s in prepared['sections']) or bool(term_counts) or bool(eq_counts)
+    concept_map_html = ''
+    if len(prepared['sections']) >= 2 and has_structure:
+        map_nodes = []
+        for idx, section in enumerate(prepared['sections'], 1):
+            item = section['item']
+            sid = item['id']
+            anchor = content.anchor(sid)
+            stats = []
+            if term_counts.get(sid):
+                stats.append(str(term_counts[sid]) + ' 个术语')
+            if eq_counts.get(sid):
+                stats.append(str(eq_counts[sid]) + ' 个公式')
+            meta = '<p class="concept-meta">' + ' · '.join(stats) + '</p>' if stats else ''
+            rel_html = ''
+            if item.get('related'):
+                rel_links = '、'.join(back_link(content.anchor(ref), by_id[ref]['title']) for ref in item['related'])
+                rel_html = '<p class="concept-related">关联：' + rel_links + '</p>'
+            map_nodes.append(
+                '<li class="concept-node">'
+                '<div class="concept-node-head"><span class="concept-idx">' + str(idx) + '</span>'
+                '<a href="#' + anchor + '" data-open-section="' + anchor + '">' + section['title'] + '</a></div>'
+                + meta + rel_html +
+                '</li>'
+            )
+        concept_map_html = (
+            '<details class="concept-map" open>'
+            '<summary>本章知识脉络图</summary>'
+            '<ol class="concept-map-grid">' + ''.join(map_nodes) + '</ol>'
+            '</details>'
+        )
+    summary_panel_body = concept_map_html + ''.join(summaries)
+    panels = '<div id="chapter-content"><article class="view-panel" data-panel="full">' + ''.join(full) + '</article><div class="view-panel" data-panel="summary" hidden>' + summary_panel_body + '</div><div class="view-panel" data-panel="recall" hidden>' + recall_html + '</div>' + quiz_panel_html + '</div>'
+    storage_key = 'lecture-notes-' + hashlib.sha256((data['course'] + '::' + data['unit']).encode('utf-8')).hexdigest()[:16]
+    return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="' + escape(csp, quote=True) + '"><meta name="feedback-versions" content="' + escape(versions, quote=True) + '"><meta name="note-coverage" content="' + escape(mapping, quote=True) + '"><title>' + prepared['title'] + '</title><style>' + css + '</style></head><body data-view="full" data-storage-key="' + storage_key + '"><div class="reading-progress" aria-hidden="true"><div class="reading-progress-bar" id="reading-progress-bar"></div></div><a class="skip-link" href="#chapter-content">跳到笔记正文</a><main class="notebook"><header class="chapter-header"><h1>' + prepared['title'] + '</h1><p class="subtitle">' + prepared['scope'] + '</p>' + intro + controls + search + '</header><div class="page-layout">' + sidebar + panels + '</div><footer class="chapter-footer"><p>可离线阅读。打印时包含完整正文和补充说明；结束打印后恢复原来的阅读视图。</p></footer><button type="button" id="back-to-top" class="back-to-top" hidden>' + ICONS['up'] + '<span>顶部</span></button></main><script>' + script + '</script></body></html>'

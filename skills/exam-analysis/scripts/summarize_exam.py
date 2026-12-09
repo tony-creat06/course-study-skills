@@ -6,8 +6,20 @@ from collections import Counter, defaultdict
 import json
 import math
 from pathlib import Path
+import sys
 
 UNKNOWN = '未分类'
+
+
+def _load_provenance():
+    module_path = Path(__file__).resolve().parents[2] / 'study-planner/scripts/exam_provenance.py'
+    spec = importlib.util.spec_from_file_location('exam_provenance', module_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+provenance = _load_provenance()
 
 
 def valid_number(value):
@@ -29,6 +41,8 @@ def percentages(counter, total):
 
 
 def analyze_paper(paper):
+    if not isinstance(paper, dict):
+        raise ValueError('Each paper must be an object')
     if not isinstance(paper.get('id'), str) or not paper['id'].strip():
         raise ValueError('Each paper needs a nonempty id')
     if paper.get('kind') not in ('real', 'mock', 'practice'):
@@ -52,6 +66,8 @@ def analyze_paper(paper):
                   for name in ('abilities', 'styles', 'command_verbs')}
     unknown_marks, unclassified_parts, part_count = 0, 0, 0
     for question in questions:
+        if not isinstance(question, dict):
+            raise ValueError('Each question must be an object')
         number = question.get('number')
         if not isinstance(number, (str, int)) or isinstance(number, bool) or not str(number).strip():
             raise ValueError('Each question needs a number')
@@ -69,6 +85,8 @@ def analyze_paper(paper):
         part_ids, question_topics, question_abilities = set(), set(), set()
         question_dimensions = {name: set() for name in dimensions}
         for part in parts:
+            if not isinstance(part, dict):
+                raise ValueError('Each question part must be an object')
             label = part.get('label')
             if not isinstance(label, str) or not label.strip() or label.strip() in part_ids:
                 raise ValueError('Part labels must be nonempty and unique within a question')
@@ -138,17 +156,31 @@ def analyze_paper(paper):
             'marks_note': '各维度内联合组只计一次，跨维度不可相加；百分比分母仅为当前已分析的已知可见分值；未知分值未当作0；可见分值不自动等于考生必答总分'}
 
 
+def valid_sha256(value):
+    return provenance.valid_sha256(value)
+
+
+def collect_materials(data):
+    """Validate optional top-level materials and per-paper material_id/material_sha256 provenance."""
+    found = provenance.collect_json_materials(data, 'exam statistics input')
+    return [{'id': mid, 'sha256': msha} for mid, msha in sorted(found.items())]
+
+
 def summarize(data):
+    if not isinstance(data, dict):
+        raise ValueError('Exam statistics input must be a JSON object')
     papers = data.get('papers')
     if not isinstance(papers, list) or not papers:
         raise ValueError('papers must be a nonempty list')
+    materials = collect_materials(data)
     seen, results, groups = set(), [], defaultdict(list)
     for paper in papers:
         analysis = analyze_paper(paper)
-        if paper['id'] in seen:
-            raise ValueError('Duplicate paper id: ' + paper['id'])
-        seen.add(paper['id'])
-        results.append(dict(paper, analysis=analysis))
+        pid = paper['id'].strip()
+        if pid in seen:
+            raise ValueError('Duplicate paper id: ' + pid)
+        seen.add(pid)
+        results.append(dict(paper, id=pid, analysis=analysis))
         groups[(paper.get('exam_year'), paper['kind'])].append(results[-1])
     years = []
     for (year, kind), entries in sorted(groups.items(), key=lambda pair: (str(pair[0][0]), pair[0][1])):
@@ -161,10 +193,13 @@ def summarize(data):
                       'all_declared_scopes_complete': all(e['scope_complete'] for e in entries),
                       'question_count': total, 'primary_topics': percentages(primary, total),
                       'topic_coverage': percentages(coverage, total), 'ability_coverage': percentages(abilities, total)})
-    return {'papers': results, 'year_groups': years,
-            'method': 'Primary topic: one big question once, unknown included. Coverage: each question/topic pair once, overlaps allowed. Marks: one allocation per part/joint group. Real/mock/practice separated.',
-            'limitations': ['Input labels and source completeness require human/agent review.',
-                            'Historical frequency is not an exam probability or future guarantee.']}
+    output = {'papers': results, 'year_groups': years,
+              'method': 'Primary topic: one big question once, unknown included. Coverage: each question/topic pair once, overlaps allowed. Marks: one allocation per part/joint group. Real/mock/practice separated.',
+              'limitations': ['Input labels and source completeness require human/agent review.',
+                              'Historical frequency is not an exam probability or future guarantee.']}
+    if materials:
+        output['materials'] = materials
+    return output
 
 
 def main():
@@ -180,15 +215,21 @@ def main():
         if protected:
             if args.output or args.path is None or args.expected is None:
                 raise ValueError('Protected output requires --root --path --expected and no --output')
+            if Path(args.path).suffix != '.json':
+                raise ValueError('Exam summary destination must be a .json file under exam/')
             destination = Path(args.root) / args.path
         else:
             if not args.output or args.path is not None or args.expected is not None:
                 raise ValueError('Use --output for scratch output, or the full protected-output options')
             destination = Path(args.output)
-        source = Path(args.input)
-        if source.resolve() == destination.resolve() or (destination.exists() and source.samefile(destination)):
-            raise ValueError('Output must not overwrite the source records')
-        result = summarize(json.loads(source.read_text(encoding='utf-8')))
+        if args.input == '-':
+            raw_text = sys.stdin.read()
+        else:
+            source = Path(args.input)
+            if source.resolve() == destination.resolve() or (destination.exists() and source.samefile(destination)):
+                raise ValueError('Output must not overwrite the source records')
+            raw_text = source.read_text(encoding='utf-8')
+        result = summarize(json.loads(raw_text))
         content = json.dumps(result, ensure_ascii=False, indent=2) + '\n'
         module_path = Path(__file__).resolve().parents[2] / 'study-planner/scripts/course_records.py'
         spec = importlib.util.spec_from_file_location('course_records', module_path)

@@ -10,9 +10,10 @@ import json
 from pathlib import Path
 import re
 
-TOKENS = re.compile(r'(?<!\\)\$\$|(?<!\\)\$|(?<!\\)\\[()[\]]')
+TOKENS = re.compile(r'\$\$|\$|\\[()[\]]')
 BARE_COMMAND = re.compile(r'(?<![\\\w])(?:mathrm|mathbf|mathit|mathbb|mathcal|operatorname|frac|sqrt)\s*\{')
 PLAIN_TEX = re.compile(r'\\(?:frac|sqrt|partial|hbar|psi|omega|lambda|alpha|beta|theta|sum|int|mathrm|mathbf|operatorname)(?![A-Za-z])')
+SUITE_SKILL = re.compile(r'(?:study-planner|course-study|exam-analysis|practice-builder|study-notes)(?![A-Za-z0-9_-])')
 # The course suite shares dollar classification with both HTML renderers.
 _MATH_PATH = Path(__file__).resolve().parents[2] / 'study-planner' / 'scripts' / 'math_text.py'
 _MATH_SPEC = importlib.util.spec_from_file_location('teaching_math_text', _MATH_PATH)
@@ -24,20 +25,55 @@ def blank(value):
     return ''.join('\n' if c == '\n' else ' ' for c in value)
 
 
+def _mask_inline_code_line(line):
+    """Mask CommonMark inline code spans without misaligning nested backtick runs."""
+    out = list(line)
+    i = 0
+    n = len(line)
+    while i < n:
+        if line[i] != '`':
+            i += 1
+            continue
+        start = i
+        while i < n and line[i] == '`':
+            i += 1
+        tick_len = i - start
+        j = i
+        closed = False
+        while j < n:
+            if line[j] != '`':
+                j += 1
+                continue
+            run_start = j
+            while j < n and line[j] == '`':
+                j += 1
+            if j - run_start == tick_len:
+                for k in range(start, j):
+                    if out[k] != '\n':
+                        out[k] = ' '
+                i = j
+                closed = True
+                break
+        if not closed:
+            continue
+    return ''.join(out)
+
+
 def mask_code(source):
     lines, fence = [], None
     for line in source.splitlines(keepends=True):
+        stripped = line.strip()
         match = re.match(r'^\s{0,3}(`{3,}|~{3,})', line)
         if fence:
             lines.append(blank(line))
-            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence):
+            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and stripped.strip(fence[0]) == '':
                 fence = None
         elif match:
             fence = match[1]
             lines.append(blank(line))
         else:
-            lines.append(line)
-    return re.sub(r'(`+)([^\n]*?)\1', lambda m: blank(m[0]), ''.join(lines))
+            lines.append(_mask_inline_code_line(line))
+    return ''.join(lines)
 
 
 def check(source):
@@ -52,6 +88,8 @@ def check(source):
     active = None
     closing = {'$': '$', '$$': '$$', r'\(': r'\)', r'\[': r'\]'}
     for token in TOKENS.finditer(text):
+        if math_text._escaped(text, token.start()):
+            continue
         value = token[0]
         if active:
             start, opener, content_start = active
@@ -62,7 +100,9 @@ def check(source):
                     report(content_start + bare.start(), 'missing-backslash',
                            'Possible missing backslash before a TeX command; check the original formula.')
                 braces = []
-                for brace in re.finditer(r'(?<!\\)[{}]', body):
+                for brace in re.finditer(r'[{}]', body):
+                    if math_text._escaped(body, brace.start()):
+                        continue
                     if brace[0] == '{':
                         braces.append(brace.start())
                     elif braces:
@@ -76,10 +116,8 @@ def check(source):
                 report(token.start(), 'delimiter', 'Math closing delimiter does not match its opening delimiter.')
         elif value in closing:
             rest = text[token.end():].split('\n', 1)[0]
-            # A recorded, line-leading suite invocation is command text.
-            line_start = text.rfind('\n', 0, token.start()) + 1
-            if value == '$' and not text[line_start:token.start()].strip() and re.match(
-                    r'(?:study-planner|course-study|exam-analysis|practice-builder|study-notes)(?=\s|$)', rest):
+            # Suite skill invocations ($study-planner, $course-study, ...) are command text.
+            if value == '$' and SUITE_SKILL.match(rest):
                 continue
             # Classify each price locally, including multiple prices on one line.
             if value == '$' and math_text.is_currency_dollar(text, token.start()):

@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -321,6 +322,57 @@ records.write_bundle(ROOT, ROLE, UPDATES)
         (skill_dir / 'sub' / 'course.md').write_text('Fake course')
         with self.assertRaisesRegex(ValueError, 'Skill directory'):
             records.write_record(skill_dir / 'sub', 'current.md', 'main', 'absent', 'x')
+
+    def test_write_bundle_preconditions_reject_stale_cross_role_artifact_and_preserve_new_content(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'records'
+            first_note = records.write_record(root, 'notes/chapters/C01.html', 'notes', 'absent', '<html><body>v1</body></html>')
+            second_note = records.write_record(root, 'notes/chapters/C01.html', 'notes', first_note['sha256'], '<html><body>v2</body></html>')
+            with self.assertRaisesRegex(ValueError, 'Stale precondition version at notes/chapters/C01.html'):
+                records.write_bundle(
+                    root, 'main',
+                    [{'path': 'delivery.md', 'expected': 'absent', 'content': '# Verified v1\n'}],
+                    preconditions=[{'path': 'notes/chapters/C01.html', 'expected': first_note['sha256']}],
+                )
+            self.assertEqual((root / 'notes/chapters/C01.html').read_text(encoding='utf-8'), '<html><body>v2</body></html>')
+            self.assertFalse((root / 'delivery.md').exists())
+            ok = records.write_bundle(
+                root, 'main',
+                [{'path': 'delivery.md', 'expected': 'absent', 'content': '# Verified v2\n'}],
+                preconditions=[{'path': 'notes/chapters/C01.html', 'expected': second_note['sha256']}],
+            )
+            self.assertTrue(ok['changed'])
+            self.assertEqual((root / 'delivery.md').read_text(encoding='utf-8'), '# Verified v2\n')
+            # CLI bundle subcommand also supports optional preconditions.
+            cli_body = Path(folder) / 'bundle.json'
+            cli_body.write_text(json.dumps({
+                'updates': [{'path': 'current.md', 'expected': 'absent', 'content': 'Checkpoint'}],
+                'preconditions': [{'path': 'notes/chapters/C01.html', 'expected': first_note['sha256']}],
+            }), encoding='utf-8')
+            stale_cli = subprocess.run(
+                [sys.executable, '-B', str(SCRIPT), 'bundle', '--root', str(root), '--role', 'main', '--body-file', str(cli_body)],
+                text=True, capture_output=True,
+            )
+            self.assertEqual(stale_cli.returncode, 2)
+            self.assertIn('Stale precondition version', stale_cli.stderr)
+            self.assertFalse((root / 'current.md').exists())
+
+    def test_tilde_root_expands_consistently_and_hidden_nested_paths_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            fake_home = Path(folder).resolve() / 'home'
+            fake_home.mkdir()
+            with patch.dict(os.environ, {'HOME': str(fake_home)}):
+                res = records.write_record('~/demo-course', 'course.md', 'main', 'absent', '# Demo\n')
+                self.assertTrue(res['changed'])
+                self.assertTrue((fake_home / 'demo-course' / 'course.md').is_file())
+                self.assertFalse((Path.cwd() / '~').exists())
+            root = Path(folder).resolve() / 'course'
+            root.mkdir()
+            with self.assertRaisesRegex(ValueError, 'course-relative public record path'):
+                records.write_record(root, 'lessons/.hidden.md', 'main', 'absent', '# Hidden\n')
+            with self.assertRaisesRegex(ValueError, 'must already exist'):
+                records.recover_bundle(Path(folder).resolve() / 'nonexistent-root', 'main')
+            self.assertFalse((Path(folder).resolve() / 'nonexistent-root').exists())
 
 
 class ReadOnlyPlatformTests(unittest.TestCase):

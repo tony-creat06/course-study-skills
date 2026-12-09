@@ -1,0 +1,306 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Dry-run version label for verification archive only (never publishes a Release)'
+        required: false
+        default: 'v0.5.0'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run full unittest suite
+        run: python3 -B -m unittest discover -s tests -v
+
+      - name: Verify embedded JS behavior tests run with zero skips
+        run: |
+          python3 -B - <<'PY'
+          import sys
+          import unittest
+
+          suite = unittest.defaultTestLoader.loadTestsFromNames([
+              'tests.test_quiz_behavior',
+              'tests.test_frontend_behavior',
+          ])
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.skipped:
+              sys.exit(1)
+          PY
+
+      - name: Check skill frontmatter and internal Markdown links
+        run: |
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          root = Path('.').resolve()
+          expected_skills = {
+              'study-planner',
+              'course-study',
+              'exam-analysis',
+              'practice-builder',
+              'study-notes',
+          }
+          errors = []
+
+          for skill in sorted(expected_skills):
+              skill_md = root / 'skills' / skill / 'SKILL.md'
+              if not skill_md.is_file():
+                  errors.append(f'Missing {skill_md.relative_to(root)}')
+                  continue
+              text = skill_md.read_text(encoding='utf-8')
+              match = re.match(r'^---\n(.*?)\n---\n', text, re.DOTALL)
+              if not match:
+                  errors.append(f'Missing YAML frontmatter in {skill_md.relative_to(root)}')
+                  continue
+              name_match = re.search(r'^name:\s*(\S+)\s*$', match.group(1), re.MULTILINE)
+              if not name_match or name_match.group(1) != skill:
+                  errors.append(f'Frontmatter name mismatch in {skill_md.relative_to(root)}')
+
+          md_files = [root / 'README.md', *sorted((root / 'skills').rglob('*.md'))]
+          link_re = re.compile(r'!?\[[^\]]*\]\(([^)]+)\)')
+          for md_path in md_files:
+              in_fence = False
+              for lineno, line in enumerate(md_path.read_text(encoding='utf-8').splitlines(), 1):
+                  stripped = line.lstrip()
+                  if stripped.startswith('```') or stripped.startswith('~~~'):
+                      in_fence = not in_fence
+                      continue
+                  if in_fence:
+                      continue
+                  clean_line = re.sub(r'`[^`]+`', '', line)
+                  for raw_target in link_re.findall(clean_line):
+                      target = raw_target.strip().split()[0]
+                      if not target or target.startswith(('#', 'http://', 'https://', 'mailto:', '<')):
+                          continue
+                      rel_part = target.split('#', 1)[0].split('?', 1)[0]
+                      if not rel_part or '<' in rel_part or '>' in rel_part:
+                          continue
+                      resolved = (md_path.parent / rel_part).resolve()
+                      if not resolved.exists():
+                          errors.append(f'{md_path.relative_to(root)}:{lineno}: broken link -> {raw_target}')
+
+          if errors:
+              for err in errors:
+                  print(err, file=sys.stderr)
+              sys.exit(1)
+          print(f'Verified {len(expected_skills)} skills and {len(md_files)} Markdown files.')
+          PY
+
+  package:
+    name: Package and verify release archive
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      release_tag: ${{ steps.resolve.outputs.tag }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Resolve package tag
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+
+          event = os.environ['EVENT_NAME']
+          tag = os.environ['REF_NAME'].strip() if event == 'push' else os.environ['INPUT_TAG'].strip()
+          if not re.fullmatch(r'v\d+\.\d+\.\d+', tag):
+              raise SystemExit(f'Invalid release tag format: {tag!r}')
+          with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as out:
+              out.write(f'tag={tag}\n')
+          print(f'Resolved package tag ({event}): {tag}')
+          PY
+
+      - name: Build deterministic release ZIP and SHA256
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          python3 -B - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import re
+          import zipfile
+
+          tag = os.environ['RELEASE_TAG'].strip()
+          if not re.fullmatch(r'v\d+\.\d+\.\d+', tag):
+              raise SystemExit(f'Invalid release tag format: {tag!r}')
+
+          root = Path('.').resolve()
+          dist = root / 'dist'
+          dist.mkdir(exist_ok=True)
+          zip_name = f'course-study-skills-{tag}.zip'
+          zip_path = dist / zip_name
+          sha_path = dist / f'{zip_name}.sha256'
+
+          repo_only_tests = {'test_release_workflow.py'}
+          include_files = [root / 'LICENSE', root / 'README.md']
+          for folder in ('skills', 'tests'):
+              base = root / folder
+              for item in sorted(base.rglob('*')):
+                  if item.is_dir():
+                      continue
+                  parts = item.relative_to(root).parts
+                  if any(p == '__pycache__' or (p.startswith('.') and p != '.gitkeep') for p in parts):
+                      continue
+                  if item.suffix in {'.pyc', '.pyo'} or item.name == '.DS_Store':
+                      continue
+                  if folder == 'tests' and item.name in repo_only_tests:
+                      continue
+                  include_files.append(item)
+
+          include_files = sorted(set(include_files), key=lambda p: p.relative_to(root).as_posix())
+          with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for path in include_files:
+                  rel = path.relative_to(root).as_posix()
+                  info = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+                  info.compress_type = zipfile.ZIP_DEFLATED
+                  mode = 0o755 if os.access(path, os.X_OK) else 0o644
+                  info.external_attr = (0o100000 | mode) << 16
+                  zf.writestr(info, path.read_bytes())
+
+          digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+          sha_path.write_text(f'{digest}  {zip_name}\n', encoding='utf-8')
+          print(f'Built {zip_name} ({len(include_files)} files, sha256={digest})')
+          PY
+
+      - name: Verify archive layout, checksum, and self-contained tests
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          cd dist
+          sha256sum -c "course-study-skills-${RELEASE_TAG}.zip.sha256"
+          cd ..
+          python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+          import zipfile
+
+          tag = os.environ['RELEASE_TAG'].strip()
+          zip_path = Path('dist') / f'course-study-skills-{tag}.zip'
+          with tempfile.TemporaryDirectory() as tmp:
+              tmp_path = Path(tmp)
+              with zipfile.ZipFile(zip_path) as zf:
+                  zf.extractall(tmp_path)
+              top_level = {p.name for p in tmp_path.iterdir()}
+              expected_top = {'LICENSE', 'README.md', 'skills', 'tests'}
+              if top_level != expected_top:
+                  raise SystemExit(f'Unexpected archive top-level entries: {sorted(top_level)}')
+              expected_skills = {'study-planner', 'course-study', 'exam-analysis', 'practice-builder', 'study-notes'}
+              actual_skills = {p.name for p in (tmp_path / 'skills').iterdir() if p.is_dir()}
+              if actual_skills != expected_skills:
+                  raise SystemExit(f'Unexpected skills inside archive: {sorted(actual_skills)}')
+              proc = subprocess.run(
+                  [sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-v'],
+                  cwd=tmp_path,
+                  check=False,
+              )
+              if proc.returncode != 0:
+                  raise SystemExit(proc.returncode)
+              js_check = (
+                  "import sys, unittest;"
+                  "s = unittest.defaultTestLoader.loadTestsFromNames(['tests.test_quiz_behavior', 'tests.test_frontend_behavior']);"
+                  "r = unittest.TextTestRunner(verbosity=2).run(s);"
+                  "sys.exit(0 if (r.wasSuccessful() and not r.skipped) else 1)"
+              )
+              js_proc = subprocess.run([sys.executable, '-B', '-c', js_check], cwd=tmp_path, check=False)
+              if js_proc.returncode != 0:
+                  raise SystemExit(js_proc.returncode)
+          print('Archive layout and extracted self-contained test suite verified.')
+          PY
+
+      - name: Upload release archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: course-study-skills-${{ steps.resolve.outputs.tag }}
+          path: |
+            dist/course-study-skills-*.zip
+            dist/course-study-skills-*.zip.sha256
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: package
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified archive artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: course-study-skills-${{ needs.package.outputs.release_tag }}
+          path: dist
+
+      - name: Verify downloaded checksum and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum -c "course-study-skills-${RELEASE_TAG}.zip.sha256"
+          cd ..
+          ZIP_FILE="dist/course-study-skills-${RELEASE_TAG}.zip"
+          SHA_FILE="dist/course-study-skills-${RELEASE_TAG}.zip.sha256"
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$ZIP_FILE" "$SHA_FILE" --repo "$GH_REPO" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$ZIP_FILE" "$SHA_FILE" \
+              --repo "$GH_REPO" \
+              --title "Course Study Skills ${RELEASE_TAG}" \
+              --generate-notes
+          fi

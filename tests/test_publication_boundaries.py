@@ -14,21 +14,27 @@ sys.path.insert(0, str(ROOT / 'tests'))
 from test_study_notes import FEEDBACK, notes, seed
 from test_study_notes_v3 import fixture_v3
 from test_exam_statistics import paper
+from test_interactive_quiz import quiz_fixture
 
 SCRIPTS = {
     'notes': ROOT / 'skills/study-notes/scripts/render_notes.py',
     'review': ROOT / 'skills/study-planner/scripts/render_review.py',
     'exam': ROOT / 'skills/exam-analysis/scripts/summarize_exam.py',
+    'quiz': ROOT / 'skills/practice-builder/scripts/render_quiz.py',
 }
-SUFFIXES = {'notes': '.html', 'review': '.html', 'exam': '.json'}
+SUFFIXES = {'notes': '.html', 'review': '.html', 'exam': '.json', 'quiz': '.html'}
 FORMAL_PATHS = {'notes': 'notes/chapters/C01.html',
-                'review': 'reviews/U01.html', 'exam': 'exam/summary.json'}
+                'review': 'reviews/U01.html', 'exam': 'exam/summary.json', 'quiz': 'quizzes/Q01.html'}
 
 
 def input_data(kind, marker='ORIGINAL-BODY'):
     if kind == 'notes':
         data = fixture_v3()
         data['intro_html'] = '<p>' + marker + '</p>'
+        return data
+    if kind == 'quiz':
+        data = copy.deepcopy(quiz_fixture())
+        data['unit'] = marker
         return data
     if kind == 'review':
         return {'course': 'Synthetic', 'unit': marker, 'items': [{
