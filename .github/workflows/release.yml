@@ -9,7 +9,7 @@ on:
       tag:
         description: 'Dry-run version label for verification archive only (never publishes a Release)'
         required: false
-        default: 'v0.5.0'
+        default: 'v0.6.1'
 
 permissions:
   contents: read
@@ -49,6 +49,7 @@ jobs:
           suite = unittest.defaultTestLoader.loadTestsFromNames([
               'tests.test_quiz_behavior',
               'tests.test_frontend_behavior',
+              'tests.test_student_output',
           ])
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.skipped:
@@ -251,7 +252,7 @@ jobs:
                   raise SystemExit(proc.returncode)
               js_check = (
                   "import sys, unittest;"
-                  "s = unittest.defaultTestLoader.loadTestsFromNames(['tests.test_quiz_behavior', 'tests.test_frontend_behavior']);"
+                  "s = unittest.defaultTestLoader.loadTestsFromNames(['tests.test_quiz_behavior', 'tests.test_frontend_behavior', 'tests.test_student_output']);"
                   "r = unittest.TextTestRunner(verbosity=2).run(s);"
                   "sys.exit(0 if (r.wasSuccessful() and not r.skipped) else 1)"
               )

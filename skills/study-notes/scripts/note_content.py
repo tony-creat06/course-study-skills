@@ -69,10 +69,14 @@ def validate(data, source_paths):
         if status in {'included', 'merged'}:
             if not targets:
                 raise ValueError('Included/merged feedback must map to note items')
+            mapped_refs = set()
             for target in targets:
                 item = next(i for i in items if i['id'] == target)
                 if not set(refs) & set(item['source_refs']):
                     raise ValueError('Coverage mapping and note item must share feedback provenance')
+                mapped_refs.update(item['source_refs'])
+            if set(refs) - mapped_refs:
+                raise ValueError('Each covered feedback source must appear in the mapped note items')
             covered.update(targets)
         elif targets:
             raise ValueError('Omitted/unresolved feedback cannot claim included note items')

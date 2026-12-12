@@ -909,3 +909,12 @@ details.answer > summary { inline-size: fit-content; }
   details.supplement > summary { color: #111; font-size: 10pt; }
   .chapter-footer { max-inline-size: none; margin: 2rem 0 0; font-size: 9pt; }
 }
+
+.term-context { color: var(--green-ink); font-weight: 600; }
+.parameter-plot { margin: 1.4rem 0; padding: 1rem; border: 1px solid var(--line); border-radius: 1rem; break-inside: avoid; }
+.parameter-plot svg { display: block; color: var(--green-ink); width: 100%; max-width: 42rem; margin: auto; font: 16px system-ui; }
+.parameter-plot .plot-axis { margin-top: 1rem; }
+.parameter-plot .plot-x { text-align: center; }
+.parameter-plot label { display: block; margin-top: 1rem; font-weight: 600; }
+.parameter-plot input { display: block; width: 100%; accent-color: var(--green); }
+@media print { .parameter-plot input { display: none; } }

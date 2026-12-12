@@ -4,6 +4,20 @@
   const content = document.getElementById("chapter-content");
   if (!content) return;
 
+  content.querySelectorAll(".parameter-plot").forEach(plot => {
+    const slider = plot.querySelector("input");
+    const output = plot.querySelector("output");
+    const curves = [...plot.querySelectorAll("[data-curve]")];
+    function draw() {
+      const index = Number(slider.value);
+      curves.forEach((curve, i) => curve.setAttribute("opacity", i === index ? "1" : "0"));
+      output.textContent = curves[index].dataset.curve;
+      slider.setAttribute("aria-valuetext", output.textContent);
+    }
+    slider.addEventListener("input", draw);
+    slider.hidden = false;
+  });
+
   const panels = [...content.querySelectorAll(".view-panel[data-panel]")];
   const viewButtons = [...document.querySelectorAll("button[data-view-choice]")];
   const fullPanel = panels.find(panel => panel.dataset.panel === "full");
@@ -108,7 +122,13 @@
       .forEach(button => button.setAttribute("aria-controls", panel.id));
   });
 
+  function clearTutorDraft(area) {
+    area.hidden = true;
+    area.value = "";
+  }
+
   function resetRecall() {
+    content.querySelectorAll(".recall-task [data-note-tutor-fallback]").forEach(clearTutorDraft);
     content.querySelectorAll(".recall-task details.answer").forEach(answer => { answer.open = false; });
     content.querySelectorAll(".recall-task .hint").forEach(hint => { hint.hidden = true; });
     hintButtons.forEach(button => {
@@ -642,9 +662,9 @@
       let prompt = "";
       let fallback = null;
       if (recallCard) {
-        const title = recallCard.dataset.recallTitle || recallCard.querySelector("h2")?.textContent || "回忆题";
+        const title = recallCard.querySelector("h2")?.textContent || "回忆题";
         const source = recallCard.dataset.recallSource || "";
-        const promptsText = [...recallCard.querySelectorAll("ol li")].map(li => li.textContent.trim()).join("；").slice(0, 140);
+        const promptsText = [...recallCard.querySelectorAll("[data-recall-question]")].map(node => studentText(node)).join("；");
         prompt = [
           `$course-study 我在复习「${docTitle}」的「${title}」（来源：${source}）回忆自检时卡住了：`,
           `回忆问题：${promptsText}`,
@@ -654,7 +674,7 @@
       } else if (quizCard) {
         const qid = quizCard.dataset.nqId || "";
         const sec = quizCard.querySelector(".nq-sec")?.textContent || "";
-        const stem = (quizCard.querySelector(".nq-prompt")?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 140);
+        const stem = studentText(quizCard.querySelector(".nq-prompt")).replace(/\s+/g, " ");
         prompt = [
           `$course-study 我在做「${docTitle}」小节「${sec}」的概念自测（${qid}）时还没完全吃透：`,
           `题干要点：${stem}`,
@@ -728,6 +748,7 @@
   });
 
   function resetNoteQuizItem(item) {
+    item.querySelectorAll("[data-note-tutor-fallback]").forEach(clearTutorDraft);
     nqResults.delete(item);
     item.hidden = false;
     item.querySelectorAll(".nq-opt").forEach(opt => {
@@ -769,7 +790,7 @@
     let hidAny = false;
     nqItems.forEach(item => {
       if (nqResults.get(item) === false) resetNoteQuizItem(item);
-      else if (nqResults.get(item) === true) { item.hidden = true; hidAny = true; }
+      else { item.hidden = true; hidAny = true; }
     });
     if (nqShowAllBtn) nqShowAllBtn.hidden = !hidAny;
     updateNoteQuizScore();

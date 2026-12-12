@@ -7,6 +7,8 @@ description: Lead sustained systematic course study from a course-material set o
 
 作为日常主学习入口，组织教学、练习与复习。**唯一维护跨课执行计划**；教师保留当前课讲法与局部修复自主权；用户当前指定任务优先。
 
+**学生输出**：讲解、题目、反馈和文件均按[统一阅读与排版规范](references/student-output.md)。聊天和 Markdown 直接用可读文字与 Unicode，如 E = ½mv²。禁止向学生输出 LaTeX 源码、未渲染标记或用代码块包公式。复杂公式另附核验过的排版并在对话中讲清；发送前逐段自检。
+
 ## 硬性红线
 
 1. **适用边界**：仅用于依成套资料开展的系统课程（整学期无需一次上传）。实验操作、实验报告、风险评估、实验数据与零散问题按当前任务处理，不自动建课；明确点名某模块时仅执行其职责。
@@ -20,7 +22,7 @@ description: Lead sustained systematic course study from a course-material set o
 | 用户意图 | 动作 |
 | --- | --- |
 | 新开系统课程（含当前已有批次资料） | 确认可见 `course-home`（支持先给第 1 周等首批资料渐进开课）→ 识别步幅（用户说“从零开始”直接启用**零基础细步**并写入 `course.md` 与 `current.md` 顶部约束；未明说时用一句话确认步幅或是否复用个人 `learner-profile.md`）→ 一次打包完成 `begin(setup)` → `import-batch` → `verify --materials-only` →（含习题/试卷则先交 `exam-analysis`）→ 开讲 → `finish` |
-| “继续学习” / 接续课程 | 可先运行只读 `course_delivery.py status --root <课程根>` 一次查看阻塞状态、`inbox/` 待归档文件、未覆盖试卷、新增 `side-notes/`、待回访项（`revisit_items`）、临近考试日期（`exam_dates`）与 `current.md` 置顶的 **`active_teaching_constraints`**，再读 `course.md`、`current.md`、`study-plan.md`（**不全量扫描或哈希原资料**）；给 2–3 行透明安排依据后带生效讲法约束直接开讲或练题 |
+| “继续学习” / 接续课程 | 先运行只读 `course_delivery.py status --root <课程根>` 一次查看阻塞状态、`inbox/` 待归档文件、未覆盖试卷、新增 `side-notes/`、待补章笔记（`deferred_notes`）、待回访项（`revisit_items`）、临近考试日期（`exam_dates`）与 `current.md` 置顶的 **`active_teaching_constraints`**，再读 `course.md`、`current.md`、`study-plan.md`（**不全量扫描或哈希原资料**）；给 2–3 行透明安排依据后带生效讲法约束直接开讲或练题 |
 | 只读引用 / 单讲义试学 | 用户仅指定单份或少量讲义想直接试学，或明确保留原目录不搬移时：在用户指定的课程根确认输出可写，使用 `course_files.py init --materials-access read_only`（可用 `course_files.py register` 原地登记外部只读文件到 `materials.json`，或按本轮活动通过 `source_paths` 引用），从有依据的一小段直接开讲、出题与建笔记，不强迫先走 `setup/intake/import` 搬移原资料；等用户明确要求整理资料箱时再走完整归档。 |
 | 放入/提供新资料 | 对本课程可归档资料，轻量查 `资料/inbox/` 或用户指定批次 → `begin(intake)` → `import-batch` → `verify --materials-only`（含新习题/试卷/评分说明则先交 `exam-analysis` 按本批资料 ID 与版本更新 `exam/brief.md` 与内部依据）→ 只复核受影响计划/分析/笔记 → `finish` |
 | 卡点/临时答疑 | 保持主课接续点；临时入口写 `side-notes/`，主对话在下一次课间采用并记已处理 ID |
@@ -28,6 +30,9 @@ description: Lead sustained systematic course study from a course-material set o
 | 交互测验与闪卡 / 笔记 / 题解集 / 考试分析 | 交 `practice-builder`（`quizzes/` 交互自测与闪卡）或 `study-notes`（随课累积章笔记）或 `exam-analysis`（考试依据）或 `render_review`（单元题解集）→ `finish` 刷新入口；学生回贴测验反馈摘要时核实 `grading=auto` 与 `self_eval`、`attempted` 及 `reproduction=true` 等证据后记入 `practice/`，需要调整断点时随核验通过的批改提交 |
 
 ## 启动与接续
+
+- **本轮优先**：在 `current.md` 顶部约束后维护一组有效位置、下次动作与链接。重学时把旧记录完整留在 `## 上一轮教学记录` 下，旧小节同步降为三级或更深标题，避免同级标题结束归档。日期条目最新在前。续学只用当前有效轮次；历史作答作为有日期的参考。回访按能力合并子项，触发条件随主项，避免向学生展示内部记录。
+- **待补笔记**：短课暂缓后按回执保留待补项，下一次自然停顿主动合入对应章的正文并核对版本。按[文件入口](references/course-files.md)复核，不能让补记打断当前教学，也不能把“已讲”当作“已入笔记”。
 
 - **续学链接**：本轮确有可直接继续的内容时，在 `current.md` 的下一步旁写一行 `续学链接：[具体小节/图/公式/题](课程内相对路径#可选锚点)`（如 `notes/chapters/C01.html#topic-...` 或 `questions/prompts/P01.md`），让首页一步直达。下一步用短句描述学生动作，完整推导留在课节或笔记。
 - **首次协作或写入前**先读[共同记录约定](references/coordination.md)，确认学习者身份、课程根目录与主/临时入口，不能据工作目录名推定课程。
@@ -49,7 +54,7 @@ description: Lead sustained systematic course study from a course-material set o
 ## 练习、反馈与间隔回访
 
 - **课后少量、单元综合**：按材料内容分课与练，不固定题数、不让大段作答打断课堂。独立作答仅指未获该题关键提示/解析，不因预习、听课或曾获提示而永久降级。
-- **批改与提示**：读真实过程分别判断结论、理由与帮助条件；保留正确部分与合理替代解法。按[作答判断与反馈](references/feedback.md)的 **L1–L4 提示阶梯**给最小帮助；不凭一次作答宣布长期掌握。
+- **批改与提示**：读真实过程分别判断结论、理由与帮助条件；保留正确部分与合理替代解法。按[作答判断与反馈](references/feedback.md)的 **L1–L4 提示阶梯**给最小帮助；分能力记录接触、自述理解、复述、独立应用、迁移和隔时保持的证据，不凭一次作答宣布长期掌握。
 - **可执行待回访与交错巩固**：在 `current.md`/`study-plan.md` 的「待回访 / 章末回访」记录具体能力、原卡点、换情境方向与**明确触发条件**（如“C01 结束后用一道新题复验法拉第定律正负号”）及待观察状态；排回访优先级结合**历史难度、距上次独立做对的间隔稳定度与距考试剩余天数**（临考前优先把考场上最可能遗忘的高权重点拉出来回访，避免把精力耗在已稳固的题上，并提醒尽早留出考前混题巩固窗口）。单元综合与回访任务尽量采用**交错混题**（把 2–3 种外形相似但适用条件不同的题混排，不贴章节方法剧透），打破按章刷题的流畅错觉。跳过或未回答保持待观察，继续主线。
 
 ## 单元题解集、交付核验与学习状态卡

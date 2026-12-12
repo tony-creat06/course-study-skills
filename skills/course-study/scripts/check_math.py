@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Flag common mathematical Markdown mistakes without changing the source.
+"""Check student Markdown or HTML without changing the source.
 
-This is a small text check, not a TeX parser, renderer, or correctness proof.
-Code spans/fences are excluded. Ambiguous plain-text commands are warnings.
+Use --syntax-only for legacy source diagnostics that mask code spans and fences.
+Neither mode renders formulas or verifies mathematical correctness.
 """
 import argparse
 import importlib.util
@@ -138,18 +138,36 @@ def check(source):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('files', nargs='+', help='UTF-8 Markdown notes or saved draft replies')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--student', action='store_true', default=True,
+                       help='Require readable final output, including in code and HTML (default)')
+    modes.add_argument('--syntax-only', action='store_false', dest='student',
+                       help='Diagnose legacy Markdown source, allowing delimited TeX')
+    parser.add_argument('files', nargs='+', help='UTF-8 Markdown, HTML or saved draft replies')
     args = parser.parse_args()
     results, failed = [], False
     for filename in args.files:
         try:
-            issues = check(Path(filename).read_text(encoding='utf-8'))
+            path = Path(filename)
+            source = path.read_text(encoding='utf-8')
+            if args.student and path.suffix.lower() in {'.html', '.htm'}:
+                page = math_text.StudentPage()
+                try:
+                    page.feed(source)
+                    page.close()
+                    issues = []
+                except ValueError as exc:
+                    line, column = page.getpos()
+                    issues = [{'line': line, 'column': column + 1, 'kind': 'invalid-html-math',
+                               'severity': 'error', 'message': str(exc)}]
+            else:
+                issues = math_text.student_issues(source) if args.student else check(source)
             failed |= any(issue['severity'] == 'error' for issue in issues)
             results.append({'path': filename, 'issues': issues})
-        except (OSError, UnicodeError) as exc:
+        except (OSError, ValueError) as exc:
             failed = True
             results.append({'path': filename, 'read_error': str(exc)})
-    print(json.dumps({'files': results, 'scope': 'text syntax only; inspect warnings; no source changes'}, ensure_ascii=False, indent=2))
+    print(json.dumps({'files': results, 'scope': 'student presentation' if args.student else 'text syntax only; inspect warnings; no source changes'}, ensure_ascii=False, indent=2))
     raise SystemExit(2 if failed else 0)
 
 

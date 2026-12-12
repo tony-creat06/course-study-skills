@@ -264,8 +264,9 @@ class InteractiveQuizTests(unittest.TestCase):
         self.assertIn('body[data-print-mode="worksheet"] .q-ability', html_out)
         self.assertIn('body[data-exam-active="true"] .q-ability', html_out)
         self.assertIn('body[data-exam-active="true"] .q-explain', html_out)
-        self.assertIn('body[data-print-mode="worksheet"] .sa-input::placeholder', html_out)
-        self.assertIn('body[data-exam-active="true"] .sa-input::placeholder', html_out)
+        blank = 'body:is([data-print-mode="worksheet"], [data-exam-active="true"])'
+        self.assertIn(blank + ' [data-sa-input] {\n    display: none !important;', html_out)
+        self.assertIn(blank + ' .sa-box::before', html_out)
         self.assertIn('min-block-size: 13rem;', html_out)
         self.assertIn('repeating-linear-gradient', html_out)
 

@@ -164,6 +164,7 @@
     topic: "all",
     status: "all",
     retryQueue: [],
+    retryOriginals: {},
     currentId: cards[0]?.dataset.qid || "",
     questions: {},
     fcIndex: 0,
@@ -214,6 +215,7 @@
       topicsExposed: Boolean(raw.topicsExposed),
       flashcardsViewed: Boolean(raw.flashcardsViewed),
       notesOpened: Boolean(raw.notesOpened),
+      practiceStarted: Boolean(raw.practiceStarted),
       flagged: Boolean(raw.flagged),
       uncertain: Boolean(raw.uncertain),
       hintsShown: Number(raw.hintsShown) || 0,
@@ -250,7 +252,13 @@
         if (typeof parsed.practiceTopicsViewed === "boolean") state.practiceTopicsViewed = parsed.practiceTopicsViewed;
         if (typeof parsed.flashcardsViewed === "boolean") state.flashcardsViewed = parsed.flashcardsViewed;
         if (typeof parsed.notesOpened === "boolean") state.notesOpened = parsed.notesOpened;
-        if (Array.isArray(parsed.retryQueue)) state.retryQueue = parsed.retryQueue;
+        if (Array.isArray(parsed.retryQueue)) {
+          state.retryQueue = parsed.retryQueue.filter(id => cards.some(card => card.dataset.qid === id));
+          state.retryQueue.forEach(id => {
+            const original = parsed.retryOriginals?.[id];
+            if (original && typeof original === "object") state.retryOriginals[id] = normalizeQState(original);
+          });
+        }
         if (initialTimerSeconds > 0 && typeof parsed.timerSeconds === "number" && Number.isFinite(parsed.timerSeconds)) {
           timerSeconds = Math.max(0, Math.min(initialTimerSeconds, Math.floor(parsed.timerSeconds)));
           state.examTimerPaused = Boolean(parsed.examTimerPaused) ||
@@ -279,6 +287,7 @@
       flashcardsViewed: state.flashcardsViewed,
       notesOpened: state.notesOpened,
       retryQueue: state.retryQueue,
+      retryOriginals: state.retryOriginals,
       timerSeconds,
       timerRunning: Boolean(timerHandle),
       examTimerPaused: state.examTimerPaused,
@@ -365,7 +374,7 @@
     const repro = isReproduction(qs);
     const selfEval = qs.grading === "self_eval";
     const exposedOrInterrupted = Boolean(
-      qs.exposedViaPrint || qs.examInterrupted || qs.timerPaused || qs.topicsExposed || qs.flashcardsViewed || qs.notesOpened
+      qs.exposedViaPrint || qs.examInterrupted || qs.timerPaused || qs.topicsExposed || qs.flashcardsViewed || qs.notesOpened || qs.practiceStarted
     );
     if (!revealed || (!qs.attempted && qs.outcome !== "incorrect")) {
       return { bucket: "unattempted", isPriorPractice: false, isRepro: repro, isSelfEval: false, revealed };
@@ -636,8 +645,8 @@
               } else if (qs.exposedViaPrint) {
                 verdict.textContent = "答对（可能已接触解析打印预览，不计为首次独立答对）";
                 verdict.dataset.tone = "warn";
-              } else if (qs.examInterrupted || qs.timerPaused || qs.topicsExposed || qs.flashcardsViewed || qs.notesOpened) {
-                verdict.textContent = "答对（本轮模考曾中断、暂停计时或提前接触主题/闪卡/笔记，不计为连续独立答对）";
+              } else if (qs.examInterrupted || qs.timerPaused || qs.topicsExposed || qs.flashcardsViewed || qs.notesOpened || qs.practiceStarted) {
+                verdict.textContent = "答对（有先前练习、主题/闪卡/笔记辅助或计时中断记录，不计为首次独立答对）";
                 verdict.dataset.tone = "warn";
               } else {
                 verdict.textContent = "独立答对";
@@ -1180,6 +1189,7 @@
       if (qs.topicsExposed) extra.push("topics_exposed=true");
       if (qs.flashcardsViewed) extra.push("flashcards_viewed=true");
       if (qs.notesOpened) extra.push("notes_opened=true");
+      if (qs.practiceStarted) extra.push("prior_practice_work=true");
       if (qs.retryCount > 0) extra.push(`retry_count=${qs.retryCount}`);
       if (prelocked) {
         extra.push("prior_practice_locked=true");
@@ -1210,7 +1220,7 @@
         const faTimerPaused = fa.timerPaused ? ", timer_paused=true" : "";
         const faTopics = fa.topicsExposed ? ", topics_exposed=true" : "";
         const faFlashcards = fa.flashcardsViewed ? ", flashcards_viewed=true" : "";
-        const faNotes = fa.notesOpened ? ", notes_opened=true" : "";
+        const faNotes = (fa.notesOpened ? ", notes_opened=true" : "") + (fa.practiceStarted ? ", prior_practice_work=true" : "");
         if (revealed && qs.outcome === "correct" && isReproduction(qs)) extra.push("reproduction=true");
         extra.push(`first_attempt=(attempted=${fa.attempted}, assistance=${faAssist}, grading=${fa.grading}, outcome=${fa.outcome}${faExposed}${faInterrupted}${faTimerPaused}${faTopics}${faFlashcards}${faNotes}${faUncertain}${faMisc})`);
       }
@@ -1228,14 +1238,14 @@
     const qs = qState(qid);
     const topic = card.dataset.topic || "";
     const source = card.dataset.source || "";
-    const promptText = (card.querySelector(".q-prompt")?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 140);
+    const promptText = studentText(card.querySelector(".q-prompt")).replace(/\s+/g, " ");
     const misc = collectMisconceptions(card, qs);
     const parts = [
       `$course-study 我在做「${title}」第 ${card.dataset.index} 题（${qid}，主题：${topic}，来源：${source}）时还不够清晰：`,
       `题干要点：${promptText}`,
     ];
     if (misc.length) parts.push(`我选错了干扰项，触发误区：${misc.join("；")}。`);
-    else if (qs.draft.trim()) parts.push(`我的简答草稿是：${qs.draft.trim().slice(0, 120)}。`);
+    else if (qs.draft.trim()) parts.push(`我的简答草稿是：${qs.draft.trim()}。`);
     parts.push("请结合课程原讲义帮我定位关键前提或思路卡点，不要只报最终答案。");
     return parts.join("\n");
   }
@@ -1244,7 +1254,7 @@
     const title = document.querySelector("h1")?.textContent || "记忆闪卡";
     const fid = card.dataset.fcId;
     const topic = card.dataset.topic || "";
-    const front = (card.querySelector(".fc-front")?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 140);
+    const front = studentText(card.querySelector(".fc-front")).replace(/\s+/g, " ");
     return [
       `$course-study 我在复习「${title}」闪卡 ${fid}（主题：${topic}）时有些卡住：`,
       `卡面问题：${front}`,
@@ -1312,8 +1322,7 @@
       if (state.examInterrupted) qs.examInterrupted = true;
       if (state.examTimerPaused) qs.timerPaused = true;
       if (state.practiceTopicsViewed) qs.topicsExposed = true;
-      if (state.flashcardsViewed) qs.flashcardsViewed = true;
-      if (state.notesOpened) qs.notesOpened = true;
+      stampStudyAids(qs);
       if (qtype === "single_choice" || qtype === "multi_select") {
         qs.attempted = qs.selected.length > 0;
         if (qs.attempted) {
@@ -1342,24 +1351,27 @@
   }
 
   // Studio & mode bindings
-  headerNoteLink?.addEventListener("click", event => {
+  function trackNote(event) {
+    if (event.type === "auxclick" && event.button !== 1) return;
     if (isExamActive()) {
       event.preventDefault();
       return;
     }
-    if (!state.examSubmitted && !state.notesOpened) {
+    if (!state.notesOpened) {
       state.notesOpened = true;
       saveState();
       updateBanners();
     }
+  }
+  document.querySelectorAll(".note-backlink").forEach(link => {
+    link.addEventListener("click", trackNote);
+    link.addEventListener("auxclick", trackNote);
   });
-  headerNoteLink?.addEventListener("auxclick", () => {
-    if (!isExamActive() && !state.examSubmitted && !state.notesOpened) {
-      state.notesOpened = true;
-      saveState();
-      updateBanners();
-    }
-  });
+
+  function stampStudyAids(qs) {
+    if (state.flashcardsViewed) qs.flashcardsViewed = true;
+    if (state.notesOpened) qs.notesOpened = true;
+  }
 
   studioTabs.forEach(tab => tab.addEventListener("click", () => {
     if (isExamActive() && tab.dataset.studioTab === "flashcards") return;
@@ -1394,6 +1406,9 @@
       cards.forEach(card => {
         const qs = qState(card.dataset.qid);
         if (qs.solutionViewed && !qs.answeredInMode) qs.answeredInMode = "practice";
+        if (prevMode === "practice" && !qs.solutionViewed && (qs.selected.length || qs.draft.trim())) {
+          qs.practiceStarted = true;
+        }
       });
     }
     modeButtons.forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
@@ -1438,23 +1453,29 @@
   });
 
   exitRetryBtn?.addEventListener("click", () => {
+    Object.entries(state.retryOriginals).forEach(([id, original]) => {
+      if (!qState(id).solutionViewed) state.questions[id] = original;
+    });
     state.retryQueue = [];
-    if (state.mode === "exam" && (
-      state.examPriorSubmitted ||
-      cards.some(c => {
-        const qs = qState(c.dataset.qid);
-        return qs.solutionViewed && qs.answeredInMode === "exam";
-      })
-    )) {
+    state.retryOriginals = {};
+    if (state.examPriorSubmitted || (state.mode === "exam" && cards.some(c => {
+      const qs = qState(c.dataset.qid);
+      return qs.solutionViewed && qs.answeredInMode === "exam";
+    }))) {
+      stopTimer();
       state.examSubmitted = true;
       if (state.examPriorTimerPaused) state.examTimerPaused = true;
     }
+    state.examPriorSubmitted = false;
+    state.examPriorTimerPaused = false;
+    clearTransientPanels();
     state.topic = "all";
     state.status = "all";
     if (topicFilter) topicFilter.value = "all";
     statusButtons.forEach(b => b.setAttribute("aria-pressed", String(b.dataset.statusFilter === "all")));
     saveState();
     renderAllQuestions();
+    if (summaryPanel && !summaryPanel.hidden) buildSummary();
   });
 
   navGrid?.addEventListener("click", event => {
@@ -1599,6 +1620,7 @@
           qs.attempted = true;
           qs.submitted = true;
           if (state.mode === "practice") {
+            stampStudyAids(qs);
             qs.answeredInMode = "practice";
             qs.solutionViewed = true;
             qs.grading = "auto";
@@ -1629,6 +1651,7 @@
       if (isExamActive() || isCardLocked(qs) || !qs.selected.length) return;
       qs.attempted = true;
       qs.submitted = true;
+      stampStudyAids(qs);
       qs.answeredInMode = "practice";
       qs.solutionViewed = true;
       qs.grading = "auto";
@@ -1661,6 +1684,7 @@
       if (isExamActive() || isCardLocked(qs)) return;
       qs.attempted = Boolean(qs.draft.trim());
       qs.submitted = true;
+      stampStudyAids(qs);
       qs.answeredInMode = "practice";
       qs.solutionViewed = true;
       if (!qs.attempted) {
@@ -1737,43 +1761,11 @@
 
     clearTransientPanels();
     targets.forEach(qid => {
-      const card = cardById(qid);
       const qs = qState(qid);
-      const hadHistory = Boolean(qs.firstAttempt || qs.submitted || qs.solutionViewed);
-      if (!qs.firstAttempt && (qs.submitted || qs.solutionViewed)) {
-        qs.firstAttempt = {
-          attempted: qs.attempted,
-          hintsShown: qs.hintsShown,
-          solutionViewed: qs.solutionViewed,
-          exposedViaPrint: Boolean(qs.exposedViaPrint),
-          examInterrupted: Boolean(qs.examInterrupted),
-          timerPaused: Boolean(qs.timerPaused),
-          topicsExposed: Boolean(qs.topicsExposed),
-          flashcardsViewed: Boolean(qs.flashcardsViewed),
-          notesOpened: Boolean(qs.notesOpened),
-          grading: qs.grading,
-          outcome: qs.outcome || "ungraded",
-          uncertain: Boolean(qs.uncertain),
-          selected: [...qs.selected],
-          misconceptions: card ? collectMisconceptions(card, qs) : [],
-        };
+      if (!state.retryOriginals[qid] || qs.solutionViewed) {
+        state.retryOriginals[qid] = normalizeQState(qs);
       }
-      if (hadHistory) {
-        qs.retryCount += 1;
-      }
-      qs.answeredInMode = "";
-      qs.selected = [];
-      qs.submitted = false;
-      qs.attempted = false;
-      qs.uncertain = false;
-      qs.hintsShown = 0;
-      qs.draft = "";
-      qs.solutionViewed = false;
-      qs.grading = "none";
-      qs.selfEval = "";
-      qs.outcome = "";
-      qs.checkedKeyPoints = [];
-      qs.timerPaused = false;
+      prepareRetry(cardById(qid), qs);
     });
 
     if (state.mode === "exam" && state.examSubmitted) {
@@ -1798,6 +1790,46 @@
     closeSummary();
     renderAllQuestions();
   });
+
+  function prepareRetry(card, qs) {
+    const hadHistory = Boolean(qs.firstAttempt || qs.solutionViewed);
+    if (!qs.firstAttempt && qs.solutionViewed) {
+      qs.firstAttempt = {
+        attempted: qs.attempted,
+        hintsShown: qs.hintsShown,
+        solutionViewed: qs.solutionViewed,
+        exposedViaPrint: Boolean(qs.exposedViaPrint),
+        examInterrupted: Boolean(qs.examInterrupted),
+        timerPaused: Boolean(qs.timerPaused),
+        topicsExposed: Boolean(qs.topicsExposed),
+        flashcardsViewed: Boolean(qs.flashcardsViewed),
+        notesOpened: Boolean(qs.notesOpened),
+        practiceStarted: Boolean(qs.practiceStarted),
+        grading: qs.grading,
+        outcome: qs.outcome || "ungraded",
+        uncertain: Boolean(qs.uncertain),
+        selected: [...qs.selected],
+        misconceptions: card ? collectMisconceptions(card, qs) : [],
+      };
+    }
+    if (hadHistory) {
+      qs.retryCount += 1;
+    }
+    if (!qs.solutionViewed && (qs.selected.length || qs.draft.trim())) qs.practiceStarted = true;
+    qs.answeredInMode = "";
+    qs.selected = [];
+    qs.submitted = false;
+    qs.attempted = false;
+    qs.uncertain = false;
+    if (qs.solutionViewed) qs.hintsShown = 0;
+    qs.draft = "";
+    qs.solutionViewed = false;
+    qs.grading = "none";
+    qs.selfEval = "";
+    qs.outcome = "";
+    qs.checkedKeyPoints = [];
+    qs.timerPaused = false;
+  }
 
   function stopTimer() {
     if (timerHandle) {
@@ -1830,41 +1862,8 @@
     cards.forEach(card => {
       const qid = card.dataset.qid;
       const qs = qState(qid);
-      const hadHistory = Boolean(qs.firstAttempt || qs.submitted || qs.solutionViewed);
-      if (!qs.firstAttempt && (qs.submitted || qs.solutionViewed)) {
-        qs.firstAttempt = {
-          attempted: qs.attempted,
-          hintsShown: qs.hintsShown,
-          solutionViewed: qs.solutionViewed,
-          exposedViaPrint: Boolean(qs.exposedViaPrint),
-          examInterrupted: Boolean(qs.examInterrupted),
-          timerPaused: Boolean(qs.timerPaused),
-          topicsExposed: Boolean(qs.topicsExposed),
-          flashcardsViewed: Boolean(qs.flashcardsViewed),
-          notesOpened: Boolean(qs.notesOpened),
-          grading: qs.grading,
-          outcome: qs.outcome || "ungraded",
-          uncertain: Boolean(qs.uncertain),
-          selected: [...qs.selected],
-          misconceptions: collectMisconceptions(card, qs),
-        };
-      }
-      if (hadHistory) {
-        qs.retryCount += 1;
-      }
-      qs.answeredInMode = "";
-      qs.selected = [];
-      qs.submitted = false;
-      qs.attempted = false;
+      prepareRetry(card, qs);
       qs.flagged = false;
-      qs.uncertain = false;
-      qs.hintsShown = 0;
-      qs.draft = "";
-      qs.solutionViewed = false;
-      qs.grading = "none";
-      qs.selfEval = "";
-      qs.outcome = "";
-      qs.checkedKeyPoints = [];
       qs.examInterrupted = false;
       qs.timerPaused = false;
       qs.topicsExposed = false;
@@ -1873,6 +1872,7 @@
       if (state.solutionsPrinted) qs.exposedViaPrint = true;
     });
     state.retryQueue = [];
+    state.retryOriginals = {};
     state.examSubmitted = false;
     state.examPriorSubmitted = false;
     state.examPriorTimerPaused = false;
@@ -2020,6 +2020,10 @@
       if (isExamActive() || !hintBody) return;
       hintBody.hidden = !hintBody.hidden;
       hintBtn.setAttribute("aria-expanded", String(!hintBody.hidden));
+      if (!hintBody.hidden && !state.flashcardsViewed) {
+        state.flashcardsViewed = true;
+        saveState();
+      }
     });
 
     flipBtn?.addEventListener("click", () => {
@@ -2027,7 +2031,7 @@
       back.hidden = !back.hidden;
       flipBtn.setAttribute("aria-expanded", String(!back.hidden));
       flipBtn.textContent = back.hidden ? "显示答案与来源" : "收起答案";
-      if (!back.hidden && !state.examSubmitted && !state.flashcardsViewed) {
+      if (!back.hidden && !state.flashcardsViewed) {
         state.flashcardsViewed = true;
         saveState();
       }
@@ -2095,6 +2099,7 @@
     state.questions = {};
     state.flashcards = {};
     state.retryQueue = [];
+    state.retryOriginals = {};
     state.examSubmitted = false;
     state.examPriorSubmitted = false;
     state.examPriorTimerPaused = false;

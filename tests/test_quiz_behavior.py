@@ -75,6 +75,87 @@ function runScenario(fn) {
 
 const scenario = process.argv[1];
 const scenarios = {
+  abandon_retry_after_reload() {
+    const store = new Map();
+    runPage(payload.tree, payload.script, store, ({document}) => {
+      const click = s => document.querySelector(s).click();
+      click('[data-mode-choice="exam"]');
+      click('[data-qid="q-decay-const"] [data-opt-id="B"] [data-opt-btn]');
+      for (const id of ["A", "B"]) click('[data-qid="q-conditions"] [data-opt-id="' + id + '"] [data-opt-btn]');
+      const draft = document.querySelector("[data-sa-input]");
+      draft.value = "original derivation";
+      draft.dispatchEvent("input");
+      click("[data-exam-submit]");
+      click("[data-retry-missed]");
+    });
+    runPage(payload.tree, payload.script, store, ({document}) => {
+      const q = s => document.querySelector(s);
+      assert.strictEqual(q("[data-sa-input]").value, "");
+      q("[data-exit-retry]").click();
+      assert.strictEqual(q("[data-sa-input]").value, "original derivation");
+      q("[data-open-summary]").click();
+      q("[data-copy-feedback]").click();
+      const fb = q("[data-feedback-textarea]").value;
+      assert.match(fb, /q-decay-const.*attempted=true.*outcome=incorrect/);
+      assert.match(fb, /q-derive.*original derivation/);
+      assert.ok(!fb.includes("错题重练子集"));
+    });
+  },
+
+  aid_history_and_unsubmitted_practice() {
+    for (const [action, token] of [
+      ["[data-header-note-link]", "notes_opened=true"],
+      [".quiz-card .note-backlink", "notes_opened=true"],
+      ["[data-fc-hint-btn]", "flashcards_viewed=true"],
+      ["[data-hint-btn]", "assistance=hint(1)"],
+    ]) runScenario(({document}) => {
+      const click = s => document.querySelector(s).click();
+      if (action.includes("fc-hint")) click('[data-studio-tab="flashcards"]');
+      if (action.includes(".quiz-card")) click('[data-qid="q-decay-const"] [data-opt-id="B"] [data-opt-btn]');
+      click(action);
+      if (action.includes("fc-hint")) click('[data-studio-tab="quiz"]');
+      if (action === "[data-hint-btn]") {
+        click('[data-open-summary]');
+        click('[data-retry-all]');
+      }
+      if (action.includes(".quiz-card")) {
+        click('[data-mode-choice="exam"]');
+        for (const id of ["A", "B"]) click('[data-qid="q-conditions"] [data-opt-id="' + id + '"] [data-opt-btn]');
+        click("[data-exam-submit]");
+        click("[data-confirm-exam-submit]");
+      } else {
+        click('[data-qid="q-decay-const"] [data-opt-id="A"] [data-opt-btn]');
+        click("[data-open-summary]");
+      }
+      click("[data-copy-feedback]");
+      const fb = document.querySelector("[data-feedback-textarea]").value;
+      assert.ok(fb.includes(token), fb);
+      assert.ok(fb.includes("本轮首次独立对=0"), fb);
+    });
+    runScenario(({document}) => {
+      const click = s => document.querySelector(s).click();
+      for (const id of ["A", "B"]) click('[data-qid="q-conditions"] [data-opt-id="' + id + '"] [data-opt-btn]');
+      const draft = document.querySelector("[data-sa-input]");
+      draft.value = "practice work";
+      draft.dispatchEvent("input");
+      click('[data-mode-choice="exam"]');
+      click("[data-exam-submit]");
+      click("[data-confirm-exam-submit]");
+      click("[data-copy-feedback]");
+      const fb = document.querySelector("[data-feedback-textarea]").value;
+      assert.ok(fb.includes("本轮首次独立对=0"), fb);
+      assert.match(fb, /q-conditions.*prior_practice_work=true/);
+      assert.match(fb, /q-derive.*prior_practice_work=true/);
+      click("[data-retry-missed]");
+      click("[data-exam-submit]");
+      click("[data-confirm-exam-submit]");
+      click("[data-copy-feedback]");
+      click("[data-exit-retry]");
+      assert.strictEqual(document.querySelector("[data-feedback-textarea]").value, "");
+      assert.ok(document.querySelector("[data-feedback-export]").hidden);
+    });
+  },
+
   flashcards_only_can_flip_with_exam_default() {
     runScenario(({ document }) => {
       document.querySelector('[data-fc-flip]').click();
@@ -213,6 +294,19 @@ const scenarios = {
       const realFeedback = document.querySelector("[data-feedback-textarea]").value;
       assert.ok(realFeedback.includes("[q-decay-const] (指数衰减) | attempted=true | assistance=none | solution_viewed=true | grading=auto | outcome=correct"));
       assert.ok(realFeedback.includes("[q-derive] (指数衰减) | attempted=true | assistance=none | solution_viewed=true | grading=self_eval | outcome=correct | key_points=1/2"));
+    });
+  },
+  copy_structured_math() {
+    runScenario(({ document }) => {
+      const q = document.querySelector('[data-qid="q-decay-const"]');
+      q.querySelector('[data-opt-id="B"] [data-opt-btn]').click();
+      q.querySelector("[data-copy-tutor-prompt]").click();
+      assert.ok(q.querySelector("[data-tutor-fallback]").value.includes("½v²"));
+      document.querySelector('[data-studio-tab="flashcards"]').click();
+      const fc = document.querySelector('[data-fc-card]');
+      fc.querySelector('[data-fc-flip]').click();
+      fc.querySelector('[data-fc-tutor-prompt]').click();
+      assert.ok(fc.querySelector('[data-fc-tutor-fallback]').value.includes("½v²"));
     });
   },
   tutor_prompt_and_empty_filter() {
@@ -1138,6 +1232,12 @@ class QuizBehaviorTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn(f'PASSED:{name}', proc.stdout)
 
+    def test_abandon_retry_after_reload(self):
+        self._run_js_scenario('abandon_retry_after_reload')
+
+    def test_aid_history_and_unsubmitted_practice(self):
+        self._run_js_scenario('aid_history_and_unsubmitted_practice')
+
     def test_csp_hash_matches_embedded_quiz_script(self):
         self.assertEqual(len(self.parsed.scripts), 1)
         expected_hash = base64.b64encode(hashlib.sha256(self.parsed.scripts[0].encode('utf-8')).digest()).decode()
@@ -1151,6 +1251,12 @@ class QuizBehaviorTests(unittest.TestCase):
 
     def test_honest_evidence_export_for_blank_peek_and_self_eval(self):
         self._run_js_scenario('honest_evidence_export')
+
+    def test_math_in_prompts_and_flashcards(self):
+        data = quiz_fixture()
+        stem = '<p>' + '推导。' * 50 + '<math><mfrac><mn>1</mn><mn>2</mn></mfrac><msup><mi>v</mi><mn>2</mn></msup></math></p>'
+        data['questions'][0]['prompt_html'] = data['flashcards'][0]['front_html'] = stem
+        self._run_js_scenario('copy_structured_math', quiz.render(data, ROOT))
 
     def test_followup_tutor_prompt_and_empty_filter_state(self):
         self._run_js_scenario('tutor_prompt_and_empty_filter')

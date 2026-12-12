@@ -899,9 +899,64 @@ _SUITE_SKILL_TOKEN = re.compile(
 )
 
 
+def active_checkpoint(text):
+    """Select the newest sibling round by date, retaining shared headings and line numbers."""
+    lines = (text or '').splitlines()
+    headings, parents, newest = {}, {}, {}
+    fence, archive_level = '', 0
+    for index, line in enumerate(lines):
+        fm = re.match(r'^\s*(`{3,}|~{3,})', line)
+        if fm:
+            if not fence:
+                fence = fm[1]
+            elif line.strip().strip(fence[0]) == '' and len(fm[1]) >= len(fence):
+                fence = ''
+            continue
+        heading = None if fence else re.match(r'^(#{1,6})\s+(.+)', line.strip())
+        if not heading:
+            continue
+        level, title = len(heading[1]), heading[2].strip('* ')
+        if archive_level and level > archive_level:
+            continue
+        parents = {k: v for k, v in parents.items() if k < level}
+        group = (parents.get(max(parents, default=0)), level)
+        parents[level] = index
+        archived = re.match(r'上一轮|上轮教学|前一轮|历史(?:记录|断点|进度|轮次|教学)|旧(?:课记录|断点|轮次)|归档|History\b|Archive\b|Previous round\b', title, re.I)
+        archive_level = level if archived else 0
+        headings[index] = (level, bool(archived), None)
+        entry = re.match(r'(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?!\d).*(?:授课|讲授|学习|重学|续学|L\d+|课节|断点|复习|微课|复盘|答疑|练习)', title, re.I)
+        if entry and not archived:
+            try:
+                day = date(*map(int, entry.groups()))
+            except ValueError:
+                continue
+            headings[index] = (level, False, group)
+            if group not in newest or day > newest[group][0]:
+                newest[group] = (day, index)
+    skip_level = 0
+    for index in range(len(lines)):
+        if index in headings:
+            level, archived, group = headings[index]
+            if not skip_level or level <= skip_level:
+                skip_level = level if archived or (group and newest[group][1] != index) else 0
+        if skip_level:
+            lines[index] = ''
+    return '\n'.join(lines)
+
+
+def _simple_formula(body):
+    # Legacy checkpoints only. Do not guess the meaning of a complex source expression.
+    body = body.strip()
+    if re.fullmatch(r'[A-Za-zΑ-ω0-9 +−=().*/^-]+', body):
+        pretty = re.sub(r'\^([0-9]+)', lambda m: m[1].translate(str.maketrans('0123456789','⁰¹²³⁴⁵⁶⁷⁸⁹')), body)
+        if '^' not in pretty:
+            return pretty
+    return '相关公式（详见原课节）'
+
+
 def _strip_inline_math_for_summary(value):
     """Replace inline LaTeX spans with a readable marker without touching $skill-name or currency."""
-    value = re.sub(r'\\\([^\n]*?\\\)', '〔公式见课节〕', value)
+    value = re.sub(r'\\\((.*?)\\\)|\\\[(.*?)\\\]', lambda m: _simple_formula(m[1] or m[2] or ''), value)
     out = []
     i = 0
     n = len(value)
@@ -937,12 +992,15 @@ def _strip_inline_math_for_summary(value):
                         break
             j += 1
         if close is not None and close > i + delim_len:
-            out.append('〔公式见课节〕')
+            out.append(_simple_formula(value[i + delim_len:close]))
             i = close + delim_len
         else:
             out.append(ch)
             i += 1
-    return ''.join(out)
+    summary = ''.join(out)
+    if math_text.has_raw_math(summary, in_code=True):
+        return '请打开课节查看该步骤的公式和说明'
+    return summary
 
 
 def _is_completed_revisit_item(raw_item):
@@ -1284,6 +1342,8 @@ def _scan_revisit_items(text, revisit_items, revisit_entries):
     )
     any_heading = re.compile(r'^(#{1,6})\s+\S')
     list_re = re.compile(r'^(?:[-*+]|\d+[.)])\s+(.+)$')
+    parent_indent = completed_indent = None
+    pending = []
     for raw_line in text.splitlines():
         indent = len(raw_line) - len(raw_line.lstrip(' \t'))
         line = raw_line.strip()
@@ -1299,6 +1359,7 @@ def _scan_revisit_items(text, revisit_items, revisit_entries):
             continue
         hm = any_heading.match(line)
         if hm:
+            parent_indent = completed_indent = None
             inline_revisit_indent = None
             lvl = len(hm.group(1))
             if revisit_heading.match(line):
@@ -1327,11 +1388,33 @@ def _scan_revisit_items(text, revisit_items, revisit_entries):
                 else:
                     inline_revisit_indent = indent
                     continue
-        if candidate and len(revisit_items) < 6 and not _is_completed_revisit_item(candidate):
+        if completed_indent is not None:
+            if indent > completed_indent:
+                continue
+            completed_indent = None
+        if candidate and indent > 0:
+            detail = _clean_resume_line(candidate)
+            if re.match(r'^(?:原卡点|现状|换情境方向|触发时机|触发条件|当前状态|备注)', detail):
+                if parent_indent is not None and indent > parent_indent and re.match(r'^触发(?:时机|条件)[：:]', detail):
+                    trigger = _strip_inline_math_for_summary(re.split('[：:]', detail, maxsplit=1)[-1].split('；')[0].strip('。 '))
+                    if trigger and trigger not in pending[-1]:
+                        pending[-1] = pending[-1].rstrip('：:') + '（' + trigger + '）'
+                continue
+        if candidate:
+            parent_indent = None
+            if _is_completed_revisit_item(candidate):
+                completed_indent = indent
+                continue
             cleaned = _clean_resume_line(_strip_unchecked_box(candidate))
-            if cleaned and not _EMPTY_REVISIT_RE.match(cleaned) and cleaned not in revisit_items:
-                revisit_items.append(cleaned)
-                revisit_entries.append({'text': cleaned, 'status': 'pending'})
+            if cleaned and not _EMPTY_REVISIT_RE.match(cleaned):
+                parent_indent = indent
+                pending.append(_strip_inline_math_for_summary(cleaned))
+    for item in pending:
+        if len(revisit_items) >= 6:
+            break
+        if item and item not in revisit_items:
+            revisit_items.append(item)
+            revisit_entries.append({'text': item, 'status': 'pending'})
 
 
 def extract_study_cues(root, checkpoint=None):
@@ -1348,11 +1431,12 @@ def extract_study_cues(root, checkpoint=None):
             cp_text = cp_path.read_text(encoding='utf-8')
         except (OSError, UnicodeError):
             cp_text = ''
+    cp_text = active_checkpoint(cp_text)
     _scan_revisit_items(cp_text, revisit_items, revisit_entries)
     plan_md = root / 'study-plan.md'
     if len(revisit_items) < 6 and not plan_md.is_symlink() and plan_md.is_file():
         try:
-            _scan_revisit_items(plan_md.read_text(encoding='utf-8'), revisit_items, revisit_entries)
+            _scan_revisit_items(active_checkpoint(plan_md.read_text(encoding='utf-8')), revisit_items, revisit_entries)
         except (OSError, UnicodeError):
             pass
     exam_section_heading = re.compile(
@@ -1570,6 +1654,7 @@ def _extract_resume_summary(root, show_solutions=False, checkpoint=None):
             return None
     else:
         text = checkpoint
+    text = active_checkpoint(text)
     if not text.strip():
         return None
 
@@ -1704,8 +1789,13 @@ def _extract_resume_summary(root, show_solutions=False, checkpoint=None):
 
     active_where_lines = where_lines or section_where_lines
     active_where_raw = where_raw or section_where_raw
-    where_text = '；'.join(active_where_lines) if active_where_lines else ('；'.join(fallback_lines[:1]) if fallback_lines else '')
-    next_text = '；'.join(next_lines)
+
+    def join_lines(values):
+        return '；'.join(v.rstrip('。；') for v in values) if len(values) > 1 else ''.join(values)
+
+    where_text = join_lines(active_where_lines or fallback_lines[:1])
+    next_text = join_lines(next_lines)
+
     def readable_summary(value):
         value = _strip_inline_math_for_summary(value)
         if len(value) > 160:
@@ -1775,7 +1865,7 @@ def _extract_resume_summary(root, show_solutions=False, checkpoint=None):
             href = relative_url(target, root) + ('#' + quote(unquote(effective_frag), safe='_-.:') if effective_frag else '')
             default_lbl = fallback_label_fn(rel) if fallback_label_fn else _resume_link_label(rel)
             lbl = _clean_resume_line(effective_label) if effective_label else default_lbl
-            out.append((lbl or default_lbl, href))
+            out.append((_strip_inline_math_for_summary(lbl or default_lbl), href))
 
     def _resolve_links(chunks, seen, limit, skip_completed_practice=False, preserve_labels=False, role='next'):
         out = []

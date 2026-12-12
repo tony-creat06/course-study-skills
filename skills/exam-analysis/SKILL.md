@@ -7,6 +7,8 @@ description: Analyze past papers, marking schemes and current requirements into 
 
 产出规划、教师与出题可共用的可追溯考试依据，保留来源、统计口径与适用边界；**不维护第二套学习计划、不修改课堂进度或学生掌握记录。**
 
+**学生输出**：讲解、题目、反馈和文件均按[统一阅读与排版规范](../study-planner/references/student-output.md)。聊天和 Markdown 直接用可读文字与 Unicode，如 E = ½mv²。禁止向学生输出 LaTeX 源码、未渲染标记或用代码块包公式。复杂公式另附核验过的排版并在对话中讲清；发送前逐段自检。
+
 ## 边界与范围核验
 
 1. **启用与路径**：遵循[共同记录约定](../study-planner/references/coordination.md)的系统课程范围；明确点名本 Skill 时可单独分析指定试卷。可归档的新卷先由主流程归档并运行 `verify --materials-only`，按本批资料 ID 与版本更新 `exam/`。引用只读原卷时，核对本次使用的原文件并以 `source_paths` 记录依据，无需归档。普通续学按当前范围检查。新建课程严禁写入 `.codex/` 等隐藏目录，已确认的历史旧课允许沿原课程根继续写入 `exam/`（`analyst` 角色），全局 Skill 目录始终禁止写入。

@@ -2,7 +2,9 @@
 
 Five coordinated [Codex](https://developers.openai.com/codex/skills) skills for course self-study and exam preparation.
 
-Version 0.5 adds a NotebookLM-inspired interactive exam-prep quiz and flashcard studio (`quizzes/`, with confidence tagging, printable blank lined mock worksheets, countdown persistence, and strict exam locking), explicit pace tiers (including From-Scratch anti-skip rules, pinned teaching constraints in `current.md`, and optional cross-course `learner-profile.md`), teacher solution/marking style alignment with photo-graded handwritten worksheet support, inline formula/term peek popovers, auto-derived concept structure maps, Recall Focus-Card Deck mode, and optional concept checks in `study-notes`, local blind re-practice progress, TOC-synced filters, and tutor follow-up prompts in `reviews/`, read-only `course_delivery.py status`, and a unified light/dark "Botanical Study Studio" interface across all generated offline HTML views. Version 0.4 adds verified batch intake, delivery checks for each course task, and navigation that works with existing course folders.
+This **v0.6.1** bundle uses [shared student output rules](skills/study-planner/references/student-output.md) for all five skills. Chat and Markdown use readable notation. Offline readers validate native MathML, keep formulas intact in tutor prompts and isolate recall questions from hidden answers. Chapter notes support [symbol context and optional interactive parameter plots](skills/study-notes/references/offline-notes.md).
+
+The planner prioritizes the active round of study and tracks short lessons awaiting chapter notes in `status.deferred_notes`. A matching classroom snapshot and included or merged topic coverage in a verified chapter clear each reminder. Existing courses keep their history. Regenerate a page from its source to update its embedded behavior. Teaching and feedback now distinguish method choice, assumptions, transfer and delayed retention.
 
 The bundle is for sustained, systematic course teaching from a usable set of lecture notes, slides, classroom transcripts, handwritten notes, prescribed texts, teacher exercises, past papers, marking schemes, and revision materials. Uploading a complete term in advance is not required. Lab procedures, apparatus operation, risk assessments, experimental data, lab reports and isolated questions do not implicitly start the suite. Explicit component invocation remains available. It keeps one course plan and separates teaching, evidence-based exam analysis, and question design so that these responsibilities do not conflict.
 
@@ -20,21 +22,16 @@ The bundle is for sustained, systematic course teaching from a usable set of lec
 
 ## Install
 
-Version **v0.5.0** contains all five skills. Use Codex on macOS or Linux with Python 3.11 or newer. The helpers use Python's standard library and POSIX file locking; no Obsidian plugin, API key, or project-specific development files are required. Codex needs permission to move the specified materials and write the visible course directory you choose; an explicitly retained read-only source is handled as a declared exception. Check `python3 --version` first; if it is older than 3.11, use a supported Python interpreter for the commands below.
+Install all five skills from the same version. Use Codex on macOS or Linux with Python 3.11 or newer. The helpers use Python's standard library and POSIX file locking; no Obsidian plugin, API key, or project-specific development files are required. Codex needs permission to move the specified materials and write the visible course directory you choose; an explicitly retained read-only source is handled as a declared exception. Check `python3 --version` first; if it is older than 3.11, use a supported Python interpreter for the commands below.
 
-Install all five folders together in the same skills directory: they use relative paths to shared helpers. For a fresh user-wide installation, use Codex's documented `~/.agents/skills/` directory:
+Install all five folders together in the same skills directory: they use relative paths to shared helpers. From the root of this checkout or extracted bundle, for a fresh user-wide installation use Codex's documented `~/.agents/skills/` directory:
 
 ```bash
-git clone https://github.com/tony-creat06/course-study-skills.git
-cd course-study-skills
-git checkout v0.5.0
 mkdir -p ~/.agents/skills
 cp -R skills/study-planner skills/course-study skills/exam-analysis skills/practice-builder skills/study-notes ~/.agents/skills/
 ```
 
-Alternatively, download `course-study-skills-v0.5.0.zip` from the [v0.5.0 release](https://github.com/tony-creat06/course-study-skills/releases/tag/v0.5.0), verify it against the accompanying SHA256 file, extract it, and copy all five folders inside `skills/` to the same destination. The uploaded bundle starts directly with `skills/`, `tests/`, `README.md` and `LICENSE`; GitHub's automatic source archives add a repository root folder.
-
-Codex's built-in Skill Installer can also install all five repository paths at ref `v0.5.0`: `skills/study-planner`, `skills/course-study`, `skills/exam-analysis`, `skills/practice-builder`, and `skills/study-notes`. Select one common destination for the five folders.
+For published versions, use the [release archives](https://github.com/tony-creat06/course-study-skills/releases) with their accompanying SHA256 checksums. The built-in Skill Installer can also install the five repository paths under `skills/` at one common ref. Check the version in the downloaded README before replacing a local build.
 
 For an upgrade, use the directory from which your existing skills are loaded, including `~/.codex/skills/` on installations already using that location. Do not create a second copy with the same names in another searched directory. Back up all five folders, preserve personal edits, and replace the bundle together. Finish or abort pending course-record bundles using the current writer before replacement. Keep course materials and personal learning records outside the installed skills; upgrading does not require migrating those records. Older downloaded ZIPs retain their original version.
 
@@ -109,13 +106,13 @@ Each HTML file is self-contained: native MathML, embedded images, inline styles 
 
 ## Development checks
 
-Run `python3 -B -m unittest discover -s tests -v` for helper regressions (install Node.js in the verification environment as well so the embedded quiz/frontend behavior tests in `tests/test_quiz_behavior.py` and `tests/test_frontend_behavior.py` run instead of skipping). Mathematical note checks are read-only:
+Run `python3 -B -m unittest discover -s tests -v` for helper regressions (install Node.js in the verification environment as well so the embedded quiz/frontend behavior tests in `tests/test_quiz_behavior.py`, `tests/test_frontend_behavior.py` and `tests/test_student_output.py` run instead of skipping). Mathematical note checks are read-only:
 
 ```bash
-python3 skills/course-study/scripts/check_math.py <saved-lesson.md>
+python3 skills/course-study/scripts/check_math.py --student lesson.md chapter.html
 ```
 
-The text checker flags common delimiter, brace, and command-escaping mistakes. It does not render formulas or verify their meaning; inspect warnings in context. HTML checks catch common raw mathematical commands, not every possible TeX expression. Test data in this repository is synthetic and contains no learner records or course PDFs. Record tests include real subprocess interruptions of main and analyst bundles, recovery, stale writes, manual edits, role boundaries and a reader waiting for a complete exam batch. Local release checks run on macOS; `.github/workflows/ci.yml` adds automated Ubuntu Linux and macOS checks (Python 3.11/3.12 + Node.js) and `.github/workflows/release.yml` builds and verifies the tagged release ZIP and SHA256 bundle. Simulated platform fallback tests do not establish Windows support.
+The default student check blocks common formula source and malformed MathML. Use `--syntax-only` to inspect legacy Markdown with delimited math. The checker cannot verify every possible command, visual layout or mathematical meaning. Inspect the rendered output as well. Test data in this repository is synthetic and contains no learner records or course PDFs. Record tests include real subprocess interruptions of main and analyst bundles, recovery, stale writes, manual edits, role boundaries and a reader waiting for a complete exam batch. Local release checks run on macOS; `.github/workflows/ci.yml` adds automated Ubuntu Linux and macOS checks (Python 3.11/3.12 + Node.js) and `.github/workflows/release.yml` builds and verifies the tagged release ZIP and SHA256 bundle. Simulated platform fallback tests do not establish Windows support.
 
 ## Design references
 

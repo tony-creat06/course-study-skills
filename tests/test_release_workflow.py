@@ -34,6 +34,7 @@ class ReleaseWorkflowIntegrityTests(unittest.TestCase):
             self.assertIn("re.sub(r'`[^`]+`', '', line)", text, rel_path)
             self.assertIn('tests.test_quiz_behavior', text, rel_path)
             self.assertIn('tests.test_frontend_behavior', text, rel_path)
+            self.assertIn('tests.test_student_output', text, rel_path)
         release_text = (ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8')
         self.assertIn('not r.skipped', release_text)
 

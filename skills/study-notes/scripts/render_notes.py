@@ -107,7 +107,7 @@ sections = importlib.util.module_from_spec(CONTENT_SPEC)
 CONTENT_SPEC.loader.exec_module(sections)
 ASSETS = Path(__file__).resolve().parents[1] / 'assets'
 CSS = (ASSETS / 'notes.css').read_text(encoding='utf-8')
-SCRIPT = (ASSETS / 'notes.js').read_text(encoding='utf-8')
+SCRIPT = (ASSETS.parents[1] / 'study-planner/assets/math-copy.js').read_text(encoding='utf-8') + '\n' + (ASSETS / 'notes.js').read_text(encoding='utf-8')
 
 
 def lecture_renderer():

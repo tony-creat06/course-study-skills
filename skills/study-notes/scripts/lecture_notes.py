@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 from html import escape
 import json
+import math
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
@@ -16,7 +17,7 @@ ROOT_FIELDS = {'schema_version', 'course', 'unit', 'kind', 'scope', 'sources',
 REQUIRED_ITEM_FIELDS = {'id', 'title', 'source', 'source_refs', 'body_html', 'summary_html'}
 ITEM_FIELDS = REQUIRED_ITEM_FIELDS | {'aliases', 'related', 'recall', 'hints',
                                      'answer_html', 'supplement_html', 'supplement_title',
-                                     'exam_basis', 'exam_reference'}
+                                     'exam_basis', 'exam_reference', 'parameter_plot'}
 BASES = {'requirement': '课程明确要求', 'past-paper': '真题中出现过', 'reference': '自拟参考表达'}
 QUIZ_REQUIRED = {'id', 'section_id', 'source_refs', 'prompt_html', 'options', 'explanation_html'}
 QUIZ_FIELDS = QUIZ_REQUIRED | {'hints'}
@@ -39,6 +40,56 @@ def _safe_lesson_link_path(path):
     if rel.is_absolute() or '..' in rel.parts or any(p.startswith('.') for p in rel.parts):
         raise ValueError('Lesson links must be local HTML paths inside notes')
     return path
+
+
+def parameter_plot(plot, text):
+    """Discrete model comparisons. Only measured or precomputed arrays, never executable input."""
+    fields = {'caption', 'x_label', 'y_label', 'parameter', 'x', 'series'}
+    if not isinstance(plot, dict) or set(plot) != fields:
+        raise ValueError('Invalid parameter_plot fields')
+    labels = {k: text(plot[k], 'plot ' + k) for k in fields - {'x', 'series'}}
+    x, series = plot['x'], plot['series']
+
+    def finite(values):
+        return isinstance(values, list) and all(type(v) in (int, float) and abs(v) <= 1e100
+                                                 and math.isfinite(v) for v in values)
+
+    if not finite(x) or not 2 <= len(x) <= 1000 or any(a >= b for a, b in zip(x, x[1:])):
+        raise ValueError('parameter_plot requires increasing finite x coordinates')
+    if not isinstance(series, list) or not 2 <= len(series) <= 24:
+        raise ValueError('parameter_plot needs 2–24 settings')
+    names = []
+    for line in series:
+        if (not isinstance(line, dict) or set(line) != {'label', 'y'} or not finite(line['y'])
+                or len(line['y']) != len(x)):
+            raise ValueError('Invalid parameter_plot sample data')
+        names.append(text(line['label'], 'parameter value'))
+    if len(set(names)) != len(names):
+        raise ValueError('Duplicate parameter settings')
+    ys = [v for line in series for v in line['y']]
+    low, high = min(ys), max(ys)
+    if low == high or float(low) == float(high) or float(x[0]) == float(x[-1]):
+        raise ValueError('parameter_plot needs distinct axis limits')
+    def label(px, py, value, align):
+        return f'<text x="{px}" y="{py}" text-anchor="{align}" fill="currentColor">{value}</text>'
+    lines = []
+    for idx, line in enumerate(series):
+        points = ' '.join(f'{100+480*((a-x[0])/(x[-1]-x[0])):.3f},{220-190*((b-low)/(high-low)):.3f}'
+                          for a, b in zip(x, line['y']))
+        lines.append(f'<polyline data-curve="{names[idx]}" points="{points}" fill="none" '
+                     f'stroke="currentColor" stroke-width="3" opacity="{0 if idx else 1}"/>')
+    return (
+        '<figure class="parameter-plot"><figcaption>' + labels['caption'] + '</figcaption>'
+        '<div class="plot-axis">' + labels['y_label'] + '</div>'
+        '<svg viewBox="0 0 620 260" role="img" aria-label="' + labels['caption'] + '">'
+        '<path d="M100 30V220H580" fill="none" stroke="currentColor"/>'
+        + label(90, 36, f'{high:.5g}', 'end') + label(90, 224, f'{low:.5g}', 'end')
+        + label(100, 246, f'{x[0]:.5g}', 'start') + label(580, 246, f'{x[-1]:.5g}', 'end')
+        + ''.join(lines) + '</svg><div class="plot-x">' + labels['x_label'] + '</div>'
+        '<label>' + labels['parameter'] + ' <output aria-live="polite">' + names[0] + '</output>'
+        '<input type="range" min="0" max="' + str(len(series)-1) + '" step="1" value="0" '
+        'aria-valuetext="' + names[0] + '" hidden></label></figure>'
+    )
 
 
 def prepare(data, base, source_list, fragment, text, content):
@@ -83,6 +134,8 @@ def prepare(data, base, source_list, fragment, text, content):
         if not isinstance(refs, list) or not refs or any(not isinstance(ref, str) or ref not in source_paths for ref in refs):
             raise ValueError('source_refs must refer to declared module feedback')
         body = section_fragment(item['body_html'], item['id'], 'body_html')
+        if 'parameter_plot' in item:
+            body += parameter_plot(item['parameter_plot'], text)
         summary = section_fragment(item['summary_html'], item['id'], 'summary_html')
         recall = item.get('recall', [])
         if not isinstance(recall, list):
@@ -289,7 +342,7 @@ def render(data, base, source_list, fragment, text, content):
                     ensure_ascii=False, sort_keys=True, separators=(',', ':'),
                 ).encode('utf-8')
             ).hexdigest()[:12]
-            task = '<section class="recall-task" data-recall-id="' + escape(item['id'], quote=True) + '" data-recall-version="' + recall_ver + '" data-recall-title="' + escape(item['title'].strip(), quote=True) + '" data-recall-source="' + escape(item['source'].strip(), quote=True) + '"><h2>回忆 ' + str(len(recall_tasks) + 1) + '</h2><ol>' + ''.join('<li>' + prompt + '</li>' for prompt in section['prompts']) + '</ol>'
+            task = '<section class="recall-task" data-recall-id="' + escape(item['id'], quote=True) + '" data-recall-version="' + recall_ver + '" data-recall-title="' + escape(item['title'].strip(), quote=True) + '" data-recall-source="' + escape(item['source'].strip(), quote=True) + '"><h2>回忆 ' + str(len(recall_tasks) + 1) + '</h2><ol>' + ''.join('<li data-recall-question>' + prompt + '</li>' for prompt in section['prompts']) + '</ol>'
             if section['hints']:
                 hint_ids = []
                 task += '<div class="hint-set">'
@@ -390,7 +443,7 @@ def render(data, base, source_list, fragment, text, content):
             '</div>'
         )
     css = (ASSETS / 'lecture.css').read_text(encoding='utf-8')
-    script = (ASSETS / 'lecture.js').read_text(encoding='utf-8')
+    script = (ASSETS.parents[1] / 'study-planner/assets/math-copy.js').read_text(encoding='utf-8') + '\n' + (ASSETS / 'lecture.js').read_text(encoding='utf-8')
     script_hash = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
     csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-" + script_hash + "'; base-uri 'none'; form-action 'none'"
     versions = json.dumps(prepared['sources'], ensure_ascii=False)

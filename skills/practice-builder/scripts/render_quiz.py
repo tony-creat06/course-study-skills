@@ -552,7 +552,7 @@ def render_with_meta(data, base):
     storage_key = base_key + ':' + quiz_version
 
     css = (ASSETS / 'quiz.css').read_text(encoding='utf-8')
-    script = (ASSETS / 'quiz.js').read_text(encoding='utf-8')
+    script = (ASSETS.parents[1] / 'study-planner/assets/math-copy.js').read_text(encoding='utf-8') + '\n' + (ASSETS / 'quiz.js').read_text(encoding='utf-8')
     script_hash = base64.b64encode(hashlib.sha256(script.encode('utf-8')).digest()).decode()
     csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-" + script_hash + "'; base-uri 'none'; form-action 'none'"
 

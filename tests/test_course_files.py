@@ -807,7 +807,7 @@ class CourseFilesTests(unittest.TestCase):
             '- 下一步：先用 $course-study 补讲推导（预算 $10 到 $20），再回 $study-planner 打开 notes/总览.html。\n',
         )
         res = files._extract_resume_summary(self.root)
-        self.assertIn('〔公式见课节〕', res['where'])
+        self.assertIn('E=mc²', res['where'])
         self.assertIn('$course-study', res['next_step'])
         self.assertIn('$study-planner', res['next_step'])
         self.assertIn('$10', res['next_step'])

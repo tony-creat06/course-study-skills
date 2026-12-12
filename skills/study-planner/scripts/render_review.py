@@ -31,48 +31,6 @@ MATH_ATTRS = {'display', 'mathvariant', 'stretchy', 'symmetric', 'fence', 'separ
 HTML_ATTRS = {'img': {'src', 'alt', 'width', 'height'}, 'a': {'href', 'title'},
               'td': {'colspan', 'rowspan'}, 'th': {'colspan', 'rowspan', 'scope'}}
 VOID = {'br', 'img'}
-RAW_TEX = re.compile(
-    r'(?<![:\\])\\(?:frac|dfrac|tfrac|cfrac|sqrt|begin|end|partial|hbar|nabla|ell|'
-    r'alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|'
-    r'lambda|mu|nu|xi|pi|varpi|rho|varrho|sigma|varsigma|tau|upsilon|phi|varphi|chi|psi|omega|'
-    r'Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega|'
-    r'int|iint|iiint|oint|sum|prod|coprod|lim|sup|inf|infty|sin|cos|tan|cot|sec|csc|'
-    r'arcsin|arccos|arctan|sinh|cosh|tanh|exp|log|ln|det|dim|ker|deg|gcd|Pr|binom|choose|'
-    r'left|right|big|Big|bigg|Bigg|cdot|cdots|ldots|vdots|ddots|times|div|pm|mp|'
-    r'leq|le|geq|ge|neq|ne|approx|equiv|sim|simeq|cong|propto|ll|gg|'
-    r'forall|exists|in|notin|subset|subseteq|supset|supseteq|cup|cap|setminus|emptyset|'
-    r'rightarrow|leftarrow|leftrightarrow|Rightarrow|Leftarrow|Leftrightarrow|mapsto|to|implies|iff|'
-    r'ket|bra|braket|langle|rangle|dagger|perp|parallel|angle|circ|oplus|otimes|star|ast|'
-    r'vec|hat|widehat|bar|overline|underline|tilde|widetilde|dot|ddot|overbrace|underbrace|'
-    r'text|textrm|textbf|textit|mathrm|mathbf|mathit|mathbb|mathcal|mathfrak|mathscr|mathsf|mathtt|boldsymbol|bm|operatorname)(?![A-Za-z])'
-    r'|\\[()\[\]]')
-_WINDOWS_PATH = re.compile(r'\b[A-Za-z]:\\[^\s<>]+')
-_SHELL_ENV_VAR = re.compile(r'(?<!\\)\$[A-Z][A-Z0-9_]{1,}\b')
-_SUITE_SKILL = re.compile(r'(?<!\\)\$(?:study-planner|course-study|exam-analysis|practice-builder|study-notes)(?![A-Za-z0-9_-])')
-_STRICT_SUBSUP = re.compile(r'[_^]\{')
-
-
-def _find_raw_math_token(value, *, strict=False, in_code=False):
-    """Return the first raw LaTeX/math token found in value, or None if clean."""
-    inspected = _WINDOWS_PATH.sub('', value or '')
-    if in_code:
-        inspected = _SHELL_ENV_VAR.sub('', inspected)
-    inspected = _SUITE_SKILL.sub('', inspected)
-    m = RAW_TEX.search(inspected)
-    if m:
-        return m.group(0)
-    if strict:
-        m2 = _STRICT_SUBSUP.search(inspected)
-        if m2:
-            return m2.group(0)
-    if math_text.has_math_dollars(inspected):
-        idx = inspected.find('$')
-        return inspected[max(0, idx - 6):idx + 18].strip() or '$'
-    return None
-
-
-def has_raw_math(value, *, strict=True, in_code=False):
-    return _find_raw_math_token(value, strict=strict, in_code=in_code) is not None
 
 
 def evidence_label(item):
@@ -116,6 +74,8 @@ image_data = images.image_data
 MATH_SPEC = importlib.util.spec_from_file_location('review_math_text', Path(__file__).with_name('math_text.py'))
 math_text = importlib.util.module_from_spec(MATH_SPEC)
 MATH_SPEC.loader.exec_module(math_text)
+_find_raw_math_token = math_text.find_raw_math_token
+has_raw_math = math_text.has_raw_math
 
 
 def local_tag(tag):
@@ -127,7 +87,7 @@ def local_tag(tag):
 
 
 def render_fragment(fragment, base, *, html_tags=None, html_attrs=None, math_attrs=None,
-                    image_loader=None, strict_code_math=False, check_mo_form=False,
+                    image_loader=None, strict_code_math=True, check_mo_form=False,
                     forbid_links=False, label=None):
     where = (' in ' + label) if label else ''
     if not isinstance(fragment, str) or not fragment.strip():
@@ -144,7 +104,19 @@ def render_fragment(fragment, base, *, html_tags=None, html_attrs=None, math_att
     active_math_attrs = MATH_ATTRS if math_attrs is None else math_attrs
     active_image_loader = image_data if image_loader is None else image_loader
 
-    def text_node(value, code=False):
+    def text_node(value, code=False, in_math=False):
+        if value and not code and not in_math and '_' in value:
+            # Convert legacy shorthand only in ordinary text. Validate every other token first.
+            matches = list(math_text.index_matches(value))
+            if matches:
+                parts, offset = [], 0
+                for match in matches:
+                    parts.append(text_node(value[offset:match.start()], in_math=True))
+                    parts.append('<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>'
+                                 + match[1] + '</mi><mi>' + match[2] + '</mi></msub></math>')
+                    offset = match.end()
+                parts.append(text_node(value[offset:], in_math=True))
+                return ''.join(parts)
         if not code:
             tok = _find_raw_math_token(value, strict=strict_code_math, in_code=False)
             if tok:
@@ -172,6 +144,8 @@ def render_fragment(fragment, base, *, html_tags=None, html_attrs=None, math_att
                 raise ValueError('Unsupported attribute' + where + ': ' + key)
             if check_mo_form and key == 'form' and (tag != 'mo' or value not in {'prefix', 'infix', 'postfix'}):
                 raise ValueError('MathML form is limited to prefix/infix/postfix on mo' + where)
+            if key in {'title', 'alt'}:
+                _check_plain_text(value, label or key)
             attrs[key] = value
         if tag == 'math':
             attrs['xmlns'] = 'http://www.w3.org/1998/Math/MathML'
@@ -189,10 +163,12 @@ def render_fragment(fragment, base, *, html_tags=None, html_attrs=None, math_att
             if len(element) or (element.text or '').strip():
                 raise ValueError('Void elements cannot contain children' + where)
             return '<' + tag + attr_text + '>'
-        inner = text_node(element.text, code_mode)
+        inner = text_node(element.text, code_mode, math_mode)
         for child in element:
-            inner += node(child, math_mode, code_mode) + text_node(child.tail, code_mode)
+            inner += node(child, math_mode, code_mode) + text_node(child.tail, code_mode, math_mode)
         rendered = '<' + tag + attr_text + '>' + inner + '</' + tag + '>'
+        if tag == 'math':
+            math_text.validate_math(element, where)
         if tag == 'math' and attrs.get('display') == 'block':
             return '<div class="equation">' + rendered + '</div>'
         return rendered
@@ -219,7 +195,7 @@ def evidence_meta(item):
 
 
 def _check_plain_text(value, label):
-    tok = _find_raw_math_token(value, strict=False, in_code=False)
+    tok = _find_raw_math_token(value, strict=True, in_code=False)
     if tok:
         raise ValueError('Raw LaTeX in ' + label + ' (near ' + repr(tok) + '); typeset formulas with MathML or plain Unicode')
 
@@ -293,7 +269,7 @@ def render(data, base):
     notice = escape(raw_notice)
     storage_key = 'review-studio-' + hashlib.sha256((data['course'] + '::' + data['unit']).encode('utf-8')).hexdigest()[:16]
     css = (ASSETS / 'review.css').read_text(encoding='utf-8')
-    script = (ASSETS / 'review.js').read_text(encoding='utf-8')
+    script = (ASSETS.parents[1] / 'study-planner/assets/math-copy.js').read_text(encoding='utf-8') + '\n' + (ASSETS / 'review.js').read_text(encoding='utf-8')
     script_hash = base64.b64encode(hashlib.sha256(script.encode('utf-8')).digest()).decode()
     csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-" + script_hash + "'; base-uri 'none'; form-action 'none'"
     sun_icon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>'

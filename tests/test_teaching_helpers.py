@@ -24,11 +24,10 @@ math = load('math_check', 'skills/course-study/scripts/check_math.py')
 
 class ReviewEvidenceTests(unittest.TestCase):
     def test_raw_math_commands_are_rejected_but_code_paths_and_mathml_work(self):
-        for source in (r'\theta', r'\int_0^1 x dx', r'\sum_n a_n', r'\omega', r'\mathrm{e}', r'\Phi'):
+        for source in (r'\theta', r'\int_0^1 x dx', r'\sum_n a_n', r'\omega', r'\mathrm{e}', r'\Phi', r'<pre>\int_0^1 x dx</pre>', r'<code>\theta</code>'):
             with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'Raw LaTeX'):
                 review.render_fragment('<p>' + source + '</p>', ROOT)
-        for fragment in (r'<pre>\int_0^1 x dx</pre>', r'<code>\theta</code>',
-                         r'<p>C:\Users\theta\notes.txt</p>',
+        for fragment in (r'<p>C:\Users\theta\notes.txt</p>',
                          '<math><mi>θ</mi><mo>+</mo><munderover><mo>∫</mo><mn>0</mn><mn>1</mn></munderover><mi>x</mi></math>'):
             with self.subTest(fragment=fragment):
                 self.assertTrue(review.render_fragment(fragment, ROOT))
@@ -250,7 +249,7 @@ class MathematicalDeliveryTests(unittest.TestCase):
             path = Path(folder) / 'draft.md'
             path.write_text(r'$A_{mathrm{real}}$')
             before = (path.read_bytes(), path.stat().st_mtime_ns)
-            result = subprocess.run([sys.executable, '-B', str(ROOT / 'skills/course-study/scripts/check_math.py'), str(path)],
+            result = subprocess.run([sys.executable, '-B', str(ROOT / 'skills/course-study/scripts/check_math.py'), '--syntax-only', str(path)],
                                     text=True, capture_output=True)
             self.assertEqual(result.returncode, 2)
             self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)

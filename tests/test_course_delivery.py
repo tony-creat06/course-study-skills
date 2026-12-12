@@ -2008,7 +2008,8 @@ class CourseDeliveryTests(unittest.TestCase):
             '## 待回访\n- 独立复述衰减常数单位与物理意义\n',
         )
         done = delivery.finish_course(self.root, run['run'])
-        self.assertEqual(done['status'], 'verified', done)
+        self.assertEqual(done['status'], 'verified_with_pending', done)
+        self.assertEqual(done['deferred_notes'], ['lessons/micro-01.md'])
         portal_html = (self.home / delivery.PORTAL).read_text(encoding='utf-8')
         self.assertIn('Content-Security-Policy', portal_html)
         st = delivery.course_status(self.root)

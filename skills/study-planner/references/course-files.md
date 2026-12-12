@@ -154,3 +154,9 @@ python3 <study-planner>/scripts/course_files.py index --root <课程记录根> -
 登记损坏时停止覆盖并指出位置，保留原字节和备份；不得重置清单或静默丢条目。共同记录写入器只核验角色、语法与版本；文件交付检查不能代替语义和内容核对。
 
 参考方法：[Superpowers交付前验证](https://github.com/obra/superpowers/blob/main/skills/verification-before-completion/SKILL.md)强调以刚执行的证据支撑完成声明；[Anthropic长任务harness](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents)区分首次初始化与增量工作。本流程采用相应方法，不引入这些项目作为运行依赖，也不以其测试代替本课程验收。
+
+## 课堂暂缓与版本核销
+
+暂缓课节随成功交付进入 `deferred_notes`，回执为 `verified_with_pending`。读取 `status`，按课程映射找到所属章，在自然停顿点把缺的讲解实质合入 `notes/chapters/*.html`。用笔记生成器把对应 `lessons/*.md` 的课程相对路径、`course-study` 与准确 SHA256 放入 `sources`，在涉及的小节声明 `source_refs`，覆盖清单须把该课节实际映射到已纳入或合并的项目（未解决或省略的条目仍保留提醒），核对正文后按 notes 或 lesson 交付。不得只添加来源凑齐记录。成功交付后复查 `status`；不匹配或无关版本不会清账。历史旧版未登记的暂缓课节不自动推测。
+
+每轮新增或更新的学生文本与网页都执行[统一输出检查](student-output.md)。历史归档原文和未改动的断点保留。页面通过只表示本轮程序检查通过，仍需查看实际渲染、数学关系与来源。

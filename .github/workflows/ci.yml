@@ -59,6 +59,7 @@ jobs:
           suite = unittest.defaultTestLoader.loadTestsFromNames([
               'tests.test_quiz_behavior',
               'tests.test_frontend_behavior',
+              'tests.test_student_output',
           ])
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful():

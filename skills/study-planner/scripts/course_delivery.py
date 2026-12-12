@@ -17,6 +17,7 @@ import uuid
 import course_files as files
 import course_records as records
 import exam_provenance
+import math_text
 
 ACTIVITIES = {'setup', 'intake', 'lesson', 'analysis', 'practice', 'feedback', 'quiz', 'notes', 'review', 'aside'}
 REQUIRED = {'lesson': {'lesson', 'notes'}, 'analysis': {'analysis_brief', 'analysis_detail'},
@@ -925,6 +926,38 @@ def source_entry(source, entries):
     return None
 
 
+def _pending_lessons(root, artifacts):
+    """Only matching lesson and chapter snapshots can discharge a deferred lesson."""
+    def current(item):
+        try:
+            _, path = records.target_path(root, item['path'])
+            return path.is_file() and not path.is_symlink() and files.sha_file(path) == item['sha256']
+        except (OSError, ValueError):
+            return False
+
+    pending = {item['path']: item for item in artifacts.values() if item.get('deferred_notes')}
+    if not pending:
+        return []
+    for chapter in artifacts.values():
+        if chapter.get('kind') != 'notes':
+            continue
+        matches = [src['path'] for src in chapter.get('lesson_sources', [])
+                   if src['path'] in pending and pending[src['path']]['sha256'] == src['sha256']]
+        if matches and current(chapter):
+            for path in set(matches):
+                if current(pending[path]):
+                    del pending[path]
+    return sorted(pending)
+
+
+def _check_student_text(path, text):
+    if path == 'current.md':
+        text = files.active_checkpoint(text)
+    issues = math_text.student_issues(text)
+    if issues:
+        return 'Raw LaTeX or math markup in ' + path + ' at line ' + str(issues[0]['line']) + '. Use readable notation.'
+
+
 def inspect_artifact(root, spec, prior):
     _, path = records.target_path(root, spec['path'])
     if not path.is_file() or path.stat().st_size == 0:
@@ -946,6 +979,7 @@ def inspect_artifact(root, spec, prior):
         old = prior.get(spec['path'])
         if not old or old.get('sha256') != digest or old.get('sources') != spec['sources']:
             return None, 'Reuse has no matching prior verified artifact/source receipt: ' + spec['path']
+    extra = {}
     if path.suffix in {'.md', '.html', '.json'}:
         try:
             text = data.decode('utf-8')
@@ -956,13 +990,30 @@ def inspect_artifact(root, spec, prior):
         stripped_text = re.sub(r'<!--.*?-->', '', text, flags=re.DOTALL) if path.suffix == '.md' else text
         if exam_provenance.is_placeholder_text(stripped_text):
             return None, 'Placeholder is not a delivery: ' + spec['path']
+        if path.suffix == '.md' and spec['kind'] != 'analysis_detail' and (
+                mode not in {'unchanged', 'present'} or digest != spec['before']):
+            error = _check_student_text(spec['path'], text)
+            if error:
+                return None, error
         if path.suffix == '.html':
+            page = math_text.StudentPage()
+            try:
+                page.feed(text)
+                page.close()
+            except ValueError as exc:
+                return None, spec['path'] + ': ' + str(exc)
+            if spec['kind'] == 'notes' and spec['path'].startswith('notes/chapters/'):
+                extra['lesson_sources'] = [
+                    {'path': src['path'], 'sha256': src['sha256']} for src in page.sources
+                    if src.get('module') == 'course-study' and isinstance(src.get('path'), str)
+                    and src['path'] in page.included_sources and src['path'] not in page.unresolved_sources
+                    and src['path'].startswith('lessons/') and isinstance(src.get('sha256'), str)]
             if '<html' not in text.lower() or ('<body' not in text.lower() and '<main' not in text.lower()):
                 return None, 'Expected a readable complete HTML artifact: ' + spec['path']
             link_error = _check_artifact_local_links(root, spec['path'], text)
             if link_error:
                 return None, link_error
-    return {'path': spec['path'], 'kind': spec['kind'], 'sha256': digest, 'sources': spec['sources']}, None
+    return {'path': spec['path'], 'kind': spec['kind'], 'sha256': digest, 'sources': spec['sources'], **extra}, None
 
 
 def _verify_course(root, run, materials_only=False, checkpoint_draft=None):
@@ -1061,9 +1112,17 @@ def _verify_course(root, run, materials_only=False, checkpoint_draft=None):
                 item, error = None, str(exc)
             if error: errors.append(error)
             elif item: artifacts.append(item)
-        if not materials_only and (checkpoint_draft is not None or any(spec['kind'] == 'checkpoint' for spec in plan['expected'])):
+        check_checkpoint = checkpoint_draft is not None or any(spec['kind'] == 'checkpoint' for spec in plan['expected'])
+        html_targets = {a['path'] for a in artifacts if a['path'].lower().endswith('.html')}
+        if not materials_only and (check_checkpoint or html_targets):
+            if checkpoint_draft is not None:
+                error = _check_student_text('current.md', checkpoint_draft)
+                if error:
+                    errors.append(error)
             cp_resume = files._extract_resume_summary(root, checkpoint=checkpoint_draft)
             for ba in (cp_resume or {}).get('broken_anchors') or []:
+                if not check_checkpoint and ba['path'] not in html_targets:
+                    continue
                 errors.append(
                     'Broken resume anchor in current.md: ' + ba['href']
                     + ' (anchor #' + ba['fragment'] + ' not found in ' + ba['path']
@@ -1426,6 +1485,15 @@ def _verify_course(root, run, materials_only=False, checkpoint_draft=None):
             'materials': [{'id': e['id'], 'path': e['path'], 'sha256': e['sha256'], 'category': e['category']} for e in analysis_materials],
             'scope': 'Only this received batch (verified by material id and sha256); teacher tutorials, mock papers and marking schemes count too, without requiring a scheduled exam.',
         }] if needs_analysis else [])
+        deferred_notes = []
+        if not materials_only:
+            for item in artifacts:
+                if item['kind'] == 'lesson' and (plan.get('allow_deferred_notes')
+                                                 or prior.get(item['path'], {}).get('deferred_notes')):
+                    item['deferred_notes'] = True
+            deferred_notes = _pending_lessons(root, {**prior, **{a['path']: a for a in artifacts}})
+            for lesson in deferred_notes:
+                pending.append({'id': lesson, 'path': lesson, 'reason': '待补章笔记，合入本课对应版本后复核'})
         external_materials = _is_external_materials(plan)
         report = {'run': run, 'run_seq': plan.get('seq', 0), 'activity': plan['activity'], 'checked_at': now(),
                   'verification_phase': 'material_handoff' if materials_only else 'full_delivery', 'root': str(root),
@@ -1439,7 +1507,7 @@ def _verify_course(root, run, materials_only=False, checkpoint_draft=None):
                   'question_refs_checked': question_refs,
                   'artifacts_checked': artifacts, 'checked_supplied_files': len(plan['sources']),
                   'inbox': None if external_materials else inbox,
-                  'moved_count': moved_count, 'pending_count': len(pending),
+                  'moved_count': moved_count, 'pending_count': len(pending), 'deferred_notes': deferred_notes,
                   'required_handoffs': required_handoffs,
                   'source_policy': plan.get('source_policy', 'move'),
                   'scope': 'This task batch and declared outputs only; no full-course rescan or pedagogical correctness proof.'}
@@ -2511,7 +2579,7 @@ def course_status(root_arg):
         except (OSError, ValueError) as exc:
             core_files[rel] = {'exists': False, 'sha256': 'absent'}
             warnings.append('Core file check failed for ' + rel + ': ' + str(exc))
-    active_teaching_constraints = _extract_teaching_constraints(current_text)
+    active_teaching_constraints = _extract_teaching_constraints(files.active_checkpoint(current_text))
     study_cues = files.extract_study_cues(root, checkpoint=current_text)
     resume_check = files._extract_resume_summary(root, checkpoint=current_text)
     broken_resume_anchors = list((resume_check or {}).get('broken_anchors') or [])
@@ -2684,6 +2752,20 @@ def course_status(root_arg):
             warnings.append('Unreadable or invalid delivery.json: ' + str(exc))
 
     suggested_actions = list(recovery_actions)
+    deferred_notes = []
+    try:
+        artifact_path = files.plain_path(metadata(root) / 'artifacts.json')
+        known = json.loads(artifact_path.read_text(encoding='utf-8')) if artifact_path.is_file() else {}
+        # A successful receipt can precede the recoverable metadata update.
+        if last_delivery and not last_delivery['error_count']:
+            for item in ddata.get('artifacts_checked', []):
+                if int(known.get(item['path'], {}).get('run_seq', 0)) <= int(ddata.get('run_seq', 0)):
+                    known[item['path']] = item
+        deferred_notes = _pending_lessons(root, known)
+    except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
+        warnings.append('Cannot verify deferred notes: ' + str(exc))
+    if deferred_notes:
+        suggested_actions.append('待补章笔记：' + '、'.join(deferred_notes))
     if inbox and inbox['file_count'] > 0:
         suggested_actions.append('Run begin(intake) to archive ' + str(inbox['file_count']) + ' file(s) waiting in inbox/')
     if needs_analysis_update:
@@ -2731,6 +2813,7 @@ def course_status(root_arg):
         'core_files': core_files,
         'current_sha256': core_files['current.md']['sha256'],
         'active_teaching_constraints': active_teaching_constraints,
+        'deferred_notes': deferred_notes,
         'revisit_items': study_cues['revisit_items'],
         'exam_dates': study_cues['exam_dates'],
         'unconfirmed_exam_dates': study_cues['unconfirmed_exam_dates'],

@@ -1188,6 +1188,7 @@ code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-si
     font-size: 9pt;
     color: #333;
   }
+  body:is([data-print-mode="worksheet"], [data-exam-active="true"]) :is(.sa-label, .exam-sa-note, .q-verdict),
   body[data-print-mode="worksheet"] .q-explain,
   body[data-print-mode="worksheet"] .opt-rationale,
   body[data-print-mode="worksheet"] .sa-reveal,
@@ -1221,16 +1222,18 @@ code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-si
     border-color: #888 !important;
     color: #111 !important;
   }
-  body[data-print-mode="worksheet"] .sa-input,
-  body[data-exam-active="true"] .sa-input {
-    min-block-size: 13rem;
-    border-color: #888;
-    background-color: #fff;
-    background-image: repeating-linear-gradient(to bottom, transparent 0, transparent 27pt, #e5e5e5 27pt, #e5e5e5 28pt);
-    color: #111;
+  body:is([data-print-mode="worksheet"], [data-exam-active="true"]) .quiz-card {
+    break-inside: avoid;
   }
-  body[data-print-mode="worksheet"] .sa-input::placeholder,
-  body[data-exam-active="true"] .sa-input::placeholder {
-    color: transparent !important;
+  body:is([data-print-mode="worksheet"], [data-exam-active="true"]) [data-sa-input] {
+    display: none !important;
+  }
+  body:is([data-print-mode="worksheet"], [data-exam-active="true"]) .sa-box::before {
+    content: "";
+    display: block;
+    min-block-size: 13rem;
+    border: 1px solid #888;
+    background-image: repeating-linear-gradient(to bottom, transparent 0, transparent 27pt, #e5e5e5 27pt, #e5e5e5 28pt);
+    print-color-adjust: exact;
   }
 }

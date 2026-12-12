@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 
 MATH_NS = 'http://www.w3.org/1998/Math/MathML'
 TERM_REQUIRED = {'id', 'term_zh', 'term_en', 'meaning_html', 'section_id', 'source_refs'}
-TERM_FIELDS = TERM_REQUIRED | {'symbol_html', 'units_html', 'conditions_html', 'aliases'}
+TERM_FIELDS = TERM_REQUIRED | {'symbol_html', 'units_html', 'conditions_html', 'aliases', 'quantity_type', 'context'}
 EQUATION_REQUIRED = {'id', 'title', 'section_id', 'source_refs', 'math_html'}
 EQUATION_FIELDS = EQUATION_REQUIRED | {'conditions_html'}
 INLINE_TAGS = {'p', 'span', 'a', 'strong', 'em', 'b', 'i', 'h3', 'h4'}
@@ -86,6 +86,9 @@ class Registry:
                 if field == 'terms':
                     item['label'] = text(value['term_zh'], 'Chinese term')
                     item['english'] = text(value['term_en'], 'English term')
+                    for key in ('quantity_type', 'context'):
+                        if key in value:
+                            item[key] = text(value[key], 'term ' + key)
                     aliases = value.get('aliases', [])
                     if not isinstance(aliases, list):
                         raise ValueError('Term aliases must be a string list')
@@ -199,6 +202,10 @@ class Registry:
         if conditions:
             html += '<th scope="col" class="term-condition">条件与范围</th>'
         html += '</tr></thead><tbody>'
+        meanings = {}
+        for item in self.terms.values():
+            if item.get('symbol_html'):
+                meanings.setdefault(item['symbol_html'], []).append(item['label'])
         for item in self.terms.values():
             html += '<tr id="' + item['anchor'] + '" tabindex="-1"><th scope="row" class="term-name"><strong>' + item['label'] + '</strong><small lang="en">' + item['english'] + '</small></th>'
             if symbols:
@@ -206,7 +213,12 @@ class Registry:
                 if 'units_html' in item:
                     value += '<div class="term-units">单位：' + item['units_html'] + '</div>'
                 html += '<td class="term-symbol">' + (value or '—') + '</td>'
-            html += '<td class="term-meaning">' + item['meaning_html'] + '<p><a href="#' + self.section_anchor(item['section_id']) + '" data-open-section="' + self.section_anchor(item['section_id']) + '">回到正文解释</a></p></td>'
+            context = ' · '.join(item[k] for k in ('quantity_type', 'context') if k in item)
+            related = [name for name in meanings.get(item.get('symbol_html'), []) if name != item['label']]
+            if related:
+                context += (' · ' if context else '') + '本章同符号另指' + '、'.join(related)
+            detail = '<p class="term-context">' + context + '</p>' if context else ''
+            html += '<td class="term-meaning">' + detail + item['meaning_html'] + '<p><a href="#' + self.section_anchor(item['section_id']) + '" data-open-section="' + self.section_anchor(item['section_id']) + '">回到正文解释</a></p></td>'
             if conditions:
                 html += '<td class="term-condition">' + item.get('conditions_html', '—') + '</td>'
             html += '</tr>'
