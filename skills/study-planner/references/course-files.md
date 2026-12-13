@@ -2,9 +2,11 @@
 
 首次系统课程、明确新增资料、资料核查和正式课程产出时使用；普通续学不全量扫描资料。这里管理文件与本轮交付，不建立第二份学习计划；课程适用范围先看[启动边界](coordination.md)。
 
+查询 status 或 evidence 时，默认布局可传课程家目录或其下的 `学习产出`。两层都有记录时显式传所需记录根。自定义记录目录直接传准确路径。仅查询支持此简写。写入使用 status 或 restart 刚返回的 root 和 round_token。将 round_token 放进 begin 的请求 JSON；上次任务遗留的令牌不再有效时停止旧任务。查看学生独立作答、帮助条件、变式及隔时表现，按[学习证据](learning.md)运行 evidence。检查通过仅确认交付，不能推断学习结果。
+
 ## 可见课程目录
 
-新课程必须先确认用户能在 Finder 直接找到的可见 `course-home`。**新建课程的原资料、课程记录与学生产出严禁存放在 `.codex/`、`.agents/`、`CODEX_HOME`、Worktree 或 Skill 目录中**（`course_delivery.py`、`course_files.py`、`course_records.py` 均会在初始化/写入前拦截）。若当前位于 `.codex/` 下且未拿到可见路径，先停下向用户确认路径（并提醒使用 Codex Local 模式）；**已建成的历史旧课**（包括经由可见软链接指向 `.codex` 历史记录，或尚未建立 `materials.json`、沿用只读原资料的旧课）允许直接沿原路径完成 `begin → finish` 续课与记录更新，不强制现场迁移或补建假清单，迁移须另行确认。
+新课程按[身份与存放](coordination.md)使用已确认的可见 `course-home`。有可用绝对路径就直接用它。已确认的历史旧课沿原路径完成 `begin → finish`，不要求迁移或补建假清单。
 
 ```text
 <可见course-home>/
@@ -45,10 +47,10 @@ python3 <study-planner>/scripts/course_delivery.py finish --root <课程记录�
 begin只记录本轮要求与相关文件原版本，不扫描无关资料（`--request-json -` 与 `finish --checkpoint-draft -` 均支持从 stdin 读入）。按对应模块保存实质内容后运行finish，由它核对并刷新索引和可见课程入口；同一run中不要再单独重建索引，以免版本混用。它核对本轮声明的真实文件、哈希及入口链接，不把旧文件存在、空目录或“已安排”当作本轮交付。缺项先由原职责补做再finish；仍有缺项就明确未完成，保留已完成教学和历史断点。笔记仍按已讲范围更新所属章节，不为过检查补造完整章节或学生回答。
 
 
-内部request示例（模块准备，学生无需填写）：
+内部 `setup` request 示例（模块准备，学生无需填写；普通教学/练习不传 `sources`，且续学/切轮后带最新 `round_token`）：
 
 ```json
-{"sources":["/绝对路径/本次给出的课程资料"],"expected":[{"path":"lessons/L01.md","kind":"lesson","freshness":"new"},{"path":"notes/chapters/C01.html","kind":"notes","freshness":"new"}]}
+{"round_token":"<status或restart返回的令牌>","sources":["/绝对路径/本次给出的课程资料"],"expected":[{"path":"lessons/L01.md","kind":"lesson","freshness":"new"},{"path":"notes/chapters/C01.html","kind":"notes","freshness":"new"}]}
 ```
 
 核心交付约束（按活动类型）：
@@ -67,7 +69,7 @@ python3 <study-planner>/scripts/course_delivery.py verify --root <课程记录�
 
 批改时在反馈正文中保留每道题的明确编号与作答记录。每份测验使用单独的反馈文件，同一批次可以核对多份。电子测验优先保留逐题导出行，纸卷记录卷首版本和实际印出的中性编号（`[Q01]`/`[PQ01]`…），普通题在正文标明题号。过往旧记录可用 Markdown `>` 引用隔离。批改写入 `practice/` 后直接执行 `finish`；需要调整主断点时把拟更新的完整实质 Markdown（拒绝空/占位词）保存在课程外草稿并传 `finish --checkpoint-draft <草稿路径>`（或 `-`）。只要本轮反馈无错误（`verified` 或 `verified_with_pending`），`finish` 会先校验草稿与新版 `index.html` 链接，再在同一记录批次原子提交新断点、索引与回执；若反馈存在未通过错误则延迟提交（`checkpoint_deferred: true`）并保留原 `current.md`。
 
-引用外部只读原资料时，可通过 `course_files.py init --materials-access read_only` 建立清单，并用 **`course_files.py register --root <课程记录根> --item-json <条目.json> --expected <SHA>`** 原地登记已有只读资料（不移动、不复制、不在原资料目录建任何子文件夹，从而使 `materials-index.md` 与 `status` 的 `exam_coverage` 同样可用）；也可直接用 `expected[].source_paths` 引用相关原文件。`setup/intake/import` 仅用于拥有归档权限的可写课程（旧清单可通过 `course_files.py set-access --root <根> --access <read_only|writable> --expected <SHA>` 显式迁移）。新建嵌套产出根时给 `init --course-home <课程家目录>`，使读取和导入沿用同一范围。
+引用外部只读原资料时，可通过 `course_files.py init --materials-access read_only` 建立清单（`--materials-root` 须为已存在目录且与 `--root` 互不包含；单份讲义试学时传其所在父目录，并把 `--root` 放在该目录之外），并用 **`course_files.py register --root <课程记录根> --item-json <条目.json> --expected <SHA>`** 原地登记已有只读资料（不移动、不复制、不在原资料目录建任何子文件夹，从而使 `materials-index.md` 与 `status` 的 `exam_coverage` 同样可用）；也可直接用 `expected[].source_paths` 引用相关原文件。`setup/intake/import` 仅用于拥有归档权限的可写课程（旧清单可通过 `course_files.py set-access --root <根> --access <read_only|writable> --expected <SHA>` 显式迁移）。新建嵌套产出根时给 `init --course-home <课程家目录>`，使读取和导入沿用同一范围。
 
 `finish` 收尾核验要点：
 - **原子前置条件**：在回执原子提交的同一课程锁内通过 `write_bundle(..., preconditions=...)` 核对 `materials.json`、已发布索引、本轮交付产物及 `question_refs`；并发修改时保留新内容并返回 `retryable_conflict: true`。
@@ -144,7 +146,7 @@ materials.json是同一文件清单；materials-index.md是派生类型/章节�
 
 ```text
 python3 <study-planner>/scripts/course_records.py read-set --root <课程记录根> --paths materials.json index.md index.html materials-index.md
-python3 <study-planner>/scripts/course_files.py index --root <课程记录根> --expected-manifest <materials.json的SHA> --expected-targets-json <三个入口目标SHA的内部JSON>
+python3 <study-planner>/scripts/course_files.py index --root <课程记录根> --expected-manifest <materials.json的SHA> --expected-targets-json <入口目标SHA.json或->
 ```
 
 目标JSON为 `{"index.md":"absent或原SHA","index.html":"absent或原SHA","materials-index.md":"absent或原SHA"}`。保留用户修改，冲突先回读合并；不能换上新SHA后覆盖未经合并的批注。手工索引也须遵循共同写入保护。只有用户明确索要全部作者解析时才用 `--show-solutions`，它不能表示仅开放某一道题。
@@ -160,3 +162,12 @@ python3 <study-planner>/scripts/course_files.py index --root <课程记录根> -
 暂缓课节随成功交付进入 `deferred_notes`，回执为 `verified_with_pending`。读取 `status`，按课程映射找到所属章，在自然停顿点把缺的讲解实质合入 `notes/chapters/*.html`。用笔记生成器把对应 `lessons/*.md` 的课程相对路径、`course-study` 与准确 SHA256 放入 `sources`，在涉及的小节声明 `source_refs`，覆盖清单须把该课节实际映射到已纳入或合并的项目（未解决或省略的条目仍保留提醒），核对正文后按 notes 或 lesson 交付。不得只添加来源凑齐记录。成功交付后复查 `status`；不匹配或无关版本不会清账。历史旧版未登记的暂缓课节不自动推测。
 
 每轮新增或更新的学生文本与网页都执行[统一输出检查](student-output.md)。历史归档原文和未改动的断点保留。页面通过只表示本轮程序检查通过，仍需查看实际渲染、数学关系与来源。
+
+## 单题快速交付
+
+适用于有 current.md 的课程，每次只处理一道新 Markdown 题或它的一次新反馈。按原流程读取本轮 status 与 current.md。把以下 JSON 输入 `python3 -B <study-planner>/scripts/submit_task.py --course-home "$HOME_DIR" --root "$ACTIVE_ROOT" --input -`。也可指定 JSON 文件。脚本代办 begin、按角色写入、回读、核验并通过 finish 提交断点和首页。
+
+- 共用字段为 `round_token`、`checkpoint_sha256`（读到的 current.md 哈希）、`checkpoint`（完整新断点 Markdown）、`id`（如 Q02）。有需要落实的待回访项时加 `review_ids`，如 ["R01"]。回执的 review_ids_checked 要包含它。把复选框写在“### 待回访”下，格式见[轮次规则](study-rounds.md)。
+- 新题另给 `prompt` 和 `solution` 两个完整 Markdown 字符串，以及 `source_paths`（所用原文或本轮课节的绝对路径数组）。两份文件分别写到 questions/prompts 和 questions/solutions，以题号命名。先收齐 verified、question_sha256、checkpoint_sha256，才向学生发题干。保留两个哈希用于下一次提交。
+- 批改另给 `question_sha256`、`attempt`（如 01 的字符串）和 `feedback`（包含题号、实际作答、帮助程度和批改的完整 Markdown，可附[学习证据](learning.md)）。写入 practice/Q02-01.md。每次新尝试用新编号，不能覆盖首次尝试。
+- 失败时检查错误与 run，部分文件可能已保存。用原 run 修复后重试 `course_delivery.py finish --root "$ACTIVE_ROOT" --run "$RUN" --checkpoint-draft "$DRAFT"`。版本冲突先重读合并。多题、测验、修改已有文件和没有断点的首课仍用常规流程。单题脚本不负责生成答案或自动给分。

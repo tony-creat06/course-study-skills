@@ -465,7 +465,7 @@ footer {
   body { background: #fff; color: #111; font-size: 10.5pt; }
   .review-shell { inline-size: auto; max-inline-size: none; padding: 0; }
   .review-header, footer { margin-inline-start: 0; max-inline-size: none; }
-  .skip-link, .review-toolbar, .search-row, .review-sidebar, .blind-cover, .blind-export-box, .solution-actions, .tutor-fallback { display: none !important; }
+  .skip-link, .review-toolbar, .search-row, .review-sidebar, .blind-cover, .blind-export-box, .solution-actions, .tutor-fallback, .review-empty { display: none !important; }
   .review-layout { display: block; }
   article { box-shadow: none; break-inside: auto; border-color: #bbb; }
   article[hidden], .solution[hidden], .personal[hidden] { display: block !important; }

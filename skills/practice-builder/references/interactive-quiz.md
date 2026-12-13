@@ -1,5 +1,7 @@
 # 交互测验与记忆闪卡（Quiz & Flashcards）
 
+正式测验必须在本轮根目录用受保护参数重新生成。相同题目跨轮次会得到不同版本号和浏览器存储键。旧版本反馈不可通过旧卷别名套用到本轮，未能核对的作答不更新掌握状态。
+
 当学生需要单元自测、考前刷题诊断或概念主动回忆卡时，由 `practice-builder` 准备符合课程来源与真实考试依据的内部 JSON，并通过 `scripts/render_quiz.py` 渲染为单文件离线 HTML（`quizzes/<ID>.html`）。
 
 ## 设计原则
@@ -9,12 +11,13 @@
 3. **诚实记录帮助条件、把握度与模考锁定**：
    - **提示与把握度**：L1–L3 渐进提示由学生按需展开，展开后该题即使答对也记为使用提示；提供「不稳/猜测」（快捷键 `G`）标记，标为不稳的答对题不计作稳固独立答对，导出 `confidence=uncertain`。简答留空直接看解析记录 `attempted=false | assistance=solution | grading=none | outcome=not_attempted`，禁止自评为答对。
    - **模考防泄题与锁定**：模考未交卷时隐藏闪卡入口、单题解析、主题筛选与内部剧透 ID（题头仅显示中性纸卷号 `[Q01]`/`[PQ01]`…），浏览器直接打印（`Cmd+P`/`Ctrl+P`）亦强制采用空白卷样式；交卷前诊断面板仅显示已答/未答/标星进度。
-   - **中断、暂停与提前接触诚实记录**：未交卷切回练习模式会暂停计时并记 `exam_interrupted=true`；手动暂停计时或运行中刷新记 `timer_paused=true`；交卷前在练习模式打开过诊断报告或翻看过同套记忆闪卡分别记 `topics_exposed=true` / `flashcards_viewed=true`；触发过「打印解析版」对尚未定稿题目独立保留 `assistance=print_preview` 与 `solution_exposed=print_possible`（不覆盖简答自评，不把未重练首答误标 `reproduction=true`）。上述任一情况均不计入「本轮首次独立答对」。之前在练习模式已展开解析的题切回模考后自动锁定、不计本轮（`prior_practice_locked=true`、`counted_in_current_exam=false`）；点击「全部重置并乱序重练」会保留已见解析题的首答史与 `reproduction=true`（仅「清空进度」完全重置本地状态）。
+   - **中断、暂停与提前接触诚实记录**：未交卷切回练习模式会暂停计时并记 `exam_interrupted=true`；手动暂停计时或运行中刷新记 `timer_paused=true`；交卷前在练习模式打开过诊断报告或翻看过同套记忆闪卡分别记 `topics_exposed=true` / `flashcards_viewed=true`；触发过「打印解析版」对尚未定稿题目独立保留 `assistance=print_preview` 与 `solution_exposed=print_possible`（不覆盖简答自评，不把未重练首答误标 `reproduction=true`）。上述任一情况均不计入「本轮首次独立答对」。之前在练习模式已展开解析的题切回模考后自动锁定、不计本轮（`prior_practice_locked=true`、`counted_in_current_exam=false`）；点击「全部重置并乱序重练」或「重新做题」均会保留已见解析题的首答史、提示与曝光证据（不计为首次独立答对）；确认「清除本机记录」会移除原作答数据并保留 `history_unknown=true`，避免清除后的重答被误判为首次独立答对。
    - 在练习里已勾选多选项或写入简答草稿的题，切换模考后仍能继续作答，交卷时附带 `prior_practice_work=true`。打开页首、题目或闪卡里的章节链接会记录 `notes_opened=true`。只看闪卡提示也计入 `flashcards_viewed=true`。新打开的辅助资料不追溯改变已提交的判断。
    - 退出错题重练时，未重新交答的题恢复进入重练前的作答、草稿和自评，已作答题保留本次结果和首次记录。重练前只看过提示的题保留提示次数。
 4. **本地闭环回传、内容版本隔离、软计时与双模式打印**：
-   - **版本隔离与核对**：`render_quiz.py` 按标准化测验内容生成 12 位哈希（`data-quiz-version` 并拼入 `data-storage-key`）隔离浏览器 `localStorage` 进度；反馈摘要附带 `quiz_version=<12位哈希>`，`course_delivery.py --activity feedback` 强制校验版本一致（缺失/不匹配时可用 `legacy_quiz_version` 或拍照模糊 `unverified_quiz_version: true` 保留为待核对记录）。
-   - **统一统计口径与回传动作**：诊断报告、分主题统计与首推主按钮「复制反馈摘要给 AI 规划器」（自动携带题号、`quiz_version` 与帮助条件）统一按当前视图范围（全卷或重练子集）单列 **本轮首次独立答对**、**学生自评正确（待核对）**、**看解析后重练答对**、**提示后对 / 不稳 / 部分 / 待自评**、**需订正**、**未尝试 / 未交卷** 与 **先前练习已锁定**。学生将摘要贴回聊天完成 `practice/` 批改后，规划器优先给出一个明确后续动作（如先跳回笔记相关推导，再做一道未见过的变式）。
+   - **诊断报告**：主题分母只含本轮已作答且已提交的题，未答及锁定题单列。提示、自评和重做分开看。按实际答题情况给一个下一步建议，可直接回看待订正的原题与解析，错选项对应的误解只供核对。
+   - **版本隔离与核对**：`render_quiz.py` 按标准化测验内容生成 12 位哈希（`data-quiz-version` 并拼入 `data-storage-key`）隔离浏览器 `localStorage` 进度；反馈摘要附带 `quiz_version=<12位哈希>`，`course_delivery.py begin --activity feedback` 强制校验版本一致（缺失/不匹配时可用 `legacy_quiz_version` 或拍照模糊 `unverified_quiz_version: true` 保留为待核对记录）。
+   - **统一统计口径与回传动作**：诊断报告、分主题统计与首推主按钮「复制反馈摘要给 AI 规划器」（自动携带题号、`quiz_version` 与帮助条件）统一按当前视图范围（全卷或重练子集）单列 **本轮首次独立答对**、**学生自评正确（待核对）**、**看解析后重练答对**、**用过帮助或待核对**（含部分正确、不稳、待自评等）、**需订正**、**未尝试 / 未交卷** 与 **先前练习已锁定**。学生将摘要贴回聊天完成 `practice/` 批改后，规划器优先给出一个明确后续动作（如先跳回笔记相关推导，再做一道未见过的变式）。
    - **软计时器**：剩余时间随版本键保存，刷新后以暂停态恢复；到时弹窗可交卷或继续作答（导出明确区分 `计时状态：限时内作答`、`到达限时`、`已超时继续作答`、`曾暂停计时`、`模考曾中断`，均含 `限时 MM:00`）。
    - **追问与双模式打印**：每题解析与闪卡背面提供「复制追问给 AI 教师」按钮；顶部提供「打印空白卷」（卷首印 `quiz_version=<版本>`、题头印中性纸卷号 `[Q01]`/`[PQ01]`…，隐藏答案/提示/内部 ID/能力与主题标签及简答草稿，为简答题留带横线手写区，支持从闪卡页直接打印空白测验卷）与「打印解析版」（交卷后或练习模式可用，自动展开原文依据折叠框）。网页本地状态仅保存在浏览器 `localStorage`，不篡改正式课程记录。
 
@@ -110,3 +113,5 @@ python3 <practice-builder>/scripts/render_quiz.py --input <草稿.json> --root <
 ```
 
 在 `course_delivery.py begin` 中可使用 `--activity quiz`，`expected` 中填写 `{"path":"quizzes/<ID>.html","kind":"quiz","freshness":"new"}`；`finish` 会核验并更新 `index.html` 的“备考交互测验与闪卡”栏目。
+
+“重新做题”保留提示和已看解析等证据。确认“清除本机记录”后移除原作答数据，保留接触史未知的状态。导出标记 history_unknown=true 时，不计为首次独立答对。清除只针对当前测验，课程重学另走轮次切换。

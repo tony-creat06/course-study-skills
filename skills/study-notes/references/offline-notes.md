@@ -21,7 +21,7 @@ body_html直接组成默认可连续阅读的完整正文，不能把核心定�
 
 v3可选根字段terms、equations与quiz；旧v3数据不需补字段，v1/v2仍用原结构。内部JSON由模块从正文和原反馈提取，不要求学生维护索引。先写清正文，再选有查阅价值的术语/符号与反复引用的关键关系，不逐行编号。
 
-quiz为可选概念检查题数组（省略时保持完整正文、精简复习、回忆三视图不变）：每项需包含id、section_id、source_refs（与所属section共用来源）、prompt_html、options（2–6项，含id/html/correct/rationale_html，恰1项correct=true；选项`html`内不可放`<note-ref>`或`<a>`链接，以免点链接误交题）、explanation_html及可选hints（1–3条）；用于快速检验概念理解并一键跳回对应正文小节。
+quiz为可选概念检查题数组（省略时保持完整正文、精简复习、回忆三视图不变）：每项需包含id、section_id、source_refs（与所属section共用来源）、prompt_html、options（2–6项，含id/html/correct/rationale_html，恰1项correct=true；选项`html`内不可放`<note-ref>`或`<a>`链接，以免点链接误交题）、explanation_html及可选hints（1–3条）；用于快速检验概念理解并一键跳回对应正文小节。答题后再显示所属小节，避免标题提前给出判断。计数限当前打开的页面和当前显示的题目，区分本页未用提示、提示后和重做答对。重新打开页面无法证明首次独立完成。
 
 terms每项必需id、term_zh、term_en、meaning_html、section_id、source_refs；section_id为解释所在的item.id，source_refs引用实际采用的反馈。可选symbol_html、units_html、conditions_html、aliases。meaning_html是与正文一致的短解释，首次正式定义仍在正文；符号的单位/条件按本模型填写，不能机械补齐或跨上下文合并。
 
@@ -92,3 +92,11 @@ v3 章节的每个 item 可放一个 `parameter_plot`。例为归一化衰减模
 ```
 
 在正文保留主要比较、依据和必要数字。禁用脚本时显示首档；打印保留当前档。回忆追问只带题面，隐藏的答案和提示不得进入复制内容。用含分式和上下标的实际样例核对追问和单公式复制结果。
+
+探索式参数图可同时增加纯文本 `prediction` 与 `explanation`。前者是固定条件下的一个可跳过预测，后者给出观察位置、变化和原因。此时 caption 改用中性名称，如“不同衰变常数下的剩余比例”。打印展开解释。学生拖动滑块或查看答案不等于已经会推理。
+
+## 有方向的轨迹图
+
+v3 的 items 中可放一个 `trajectory_plot`。字段为 caption、x_label、y_label、points、explanation，另可加 prediction。points 是按时间先后排列的 3 到 2000 个有限数值点，每点为 [x,y]。可折返或闭合，不按横坐标排序。渲染器以原点为中心，两轴等比例，标注起终点、方向箭头和端点数值。用于相平面时注明坐标单位或无量纲化依据。图中解说写明读图步骤、至少一次具体验算及其适用条件，不泄露独立练习的答案。仅使用来源中已解释的轨道，按方程核验初值、流向和端点。精简与回忆正面不显示正文图。
+
+例如课堂已讲平面匀速圆周运动，令 t 从 0 走到 π，每隔 π/80 取样，用 [cos(t), sin(t)] 生成上半圆。应从 (1,0) 逆时针到 (−1,0)，途中经过 (0,1)。用精确端点替换浮点余差，核对方向和位置。多个状态需要比较时分别说明尺度，不能直接比较不同缩放下的图上距离。

@@ -66,6 +66,16 @@ class Presentation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 render('<p>E_n^2</p>', ROOT)
 
+    def test_spaced_exponents_and_tex_spacing_in_prose(self):
+        for text in (r'速率 v ^ 2', r'时间 t _ 0', r'质量 1.2\,kg', r'长度 3\;m'):
+            self.assertTrue(files.math_text.student_issues(text), text)
+            for render in (review.render_fragment, front.notes.fragment, quiz.fragment):
+                with self.assertRaises(ValueError):
+                    render('<p>' + text + '</p>', ROOT)
+        for text in ('速率 v²，时间 t₀，质量 1.2 kg', '~~~python\nvalue = x ^ 2\n~~~',
+                     r'路径 C:\temp\file_1.pdf', '正文有 _强调_ 和 **重点**。'):
+            self.assertFalse(files.math_text.student_issues(text), text)
+
     def test_html_error_is_located(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'reply.html'
@@ -226,6 +236,33 @@ class Tutor(unittest.TestCase):
         assert.ok(!items[1].hidden);
         ''')
 
+    def test_notes_scope_hint_retry_and_tutor_context(self):
+        data = front.notes_behavior_fixture()
+        data['quiz'][0]['hints'] = [{'title':'提示', 'html':'<p>先看指数。</p>'}]
+        self.run_js(data, '''
+        const click = s => document.querySelector(s).click();
+        click('[data-view-choice="quiz"]');
+        const [a,b] = document.querySelectorAll('[data-nq-item]');
+        const score = () => document.querySelector('[data-nq-score]').textContent;
+        const pick = (el,id) => el.querySelector('[data-nq-opt="'+id+'"] [data-nq-pick]').click();
+        assert.ok(a.querySelector('.nq-sec').hidden);
+        a.querySelector('[data-nq-hint]').click();
+        pick(a,"A"); pick(b,"B");
+        assert.ok(!a.querySelector('.nq-sec').hidden);
+        assert.ok(score().includes('提示后答对 1'), score());
+        a.querySelector('[data-note-tutor-prompt]').click();
+        const ask = a.querySelector('[data-note-tutor-fallback]').value;
+        assert.ok(ask.includes('提示后') && ask.includes('s⁻¹'), ask);
+        click('[data-nq-retry-missed]');
+        assert.ok(score().includes('0 / 1') && b.querySelector('.nq-sec').hidden, score());
+        pick(b,"A");
+        assert.ok(score().includes('重做答对 1') && !score().includes('提示后答对 1'), score());
+        click('[data-nq-show-all]');
+        assert.ok(score().includes('2 / 2') && score().includes('重做答对 1'), score());
+        click('[data-nq-reset]'); pick(a,"A");
+        assert.ok(score().includes('重做答对 1'),score());
+        ''')
+
     def test_interactive_curve(self):
         data = plot_fixture()
         self.run_js(data, '''
@@ -296,3 +333,43 @@ class Notes(unittest.TestCase):
         html = front.notes.render(data, ROOT)
         self.assertIn('标量 · 指数衰减 · 本章同符号另指波长', html)
         self.assertIn('波动模型 · 本章同符号另指衰变驱动因子', html)
+
+    def test_audit_css_and_anchor_spacing(self):
+        lecture_css = (ROOT / 'skills/study-notes/assets/lecture.css').read_text(encoding='utf-8')
+        self.assertIn('.nq-opt-btn:disabled', lecture_css)
+        quiz_css = (ROOT / 'skills/practice-builder/assets/quiz.css').read_text(encoding='utf-8')
+        self.assertIn('--on-accent-solid', quiz_css)
+        self.assertNotIn('.opt-item[data-locked="true"]:hover', quiz_css)
+        review_css = (ROOT / 'skills/study-planner/assets/review.css').read_text(encoding='utf-8')
+        self.assertIn('.review-empty', review_css.split('@media print')[1])
+        html = front.notes.render(front.notes_behavior_fixture(), ROOT)
+        parser = front.notes._HtmlAnchorExtractor()
+        parser.feed(html)
+        self.assertTrue(any(' ' in t['term'] for t in parser.terms), parser.terms)
+
+    def test_math_copy_prescripts_mtext_and_choice_buttons(self):
+        if not front.NODE:
+            self.skipTest('requires node')
+        data = front.notes_behavior_fixture()
+        data['quiz'][0]['hints'] = [{'title': '提示 1', 'html': '<p>注意左下标顺序</p>'}]
+        data['quiz'][0]['prompt_html'] = (
+            '<p><math><mmultiscripts><mi>X</mi><mprescripts/><mn>1</mn><mn>2</mn><mn>3</mn><mn>4</mn></mmultiscripts>'
+            '<mtext> for </mtext><mi>x</mi></math></p>'
+        )
+        page = front.DomTreeBuilder(front.notes.render(data, ROOT))
+        js = (
+            front.JS_HARNESS.split('const scenario =')[0]
+            + 'runScenario(({document})=>{'
+            + 'document.querySelector(\'[data-view-choice="quiz"]\').click();'
+            + 'const q = document.querySelector("[data-nq-item]");'
+            + 'q.querySelector(\'[data-nq-opt="A"] [data-nq-pick]\').click();'
+            + 'assert.strictEqual(q.querySelector("[data-nq-hint]").disabled, true);'
+            + 'q.querySelector("[data-note-tutor-prompt]").click();'
+            + 'const ask = q.querySelector("[data-note-tutor-fallback]").value;'
+            + 'assert.ok(ask.includes("₁²₃⁴X for x"), ask);'
+            + '});'
+        )
+        proc = subprocess.run([front.NODE, '-e', js, 'student', str(ROOT / 'tests/_dom_harness.js')],
+                              input=json.dumps(dict(tree=page.root, script=page.scripts[0])),
+                              text=True, capture_output=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)

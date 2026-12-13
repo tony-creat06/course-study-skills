@@ -1,5 +1,7 @@
 # 共同课程记录与双对话交接
 
+先遵循[轮次边界](study-rounds.md)。以下课程根、历史、偏好和学习证据均限当前有效轮次。新轮次只采用用户这次明确保留的偏好，禁止从旧对话、其他目录或跨课档案补回原进度。
+
 五个Skill协作和写记录时读取本页；这是同一份运行约定。课程内容留在课程文件夹，Skill分发包不包含个人资料。Markdown可直接供Obsidian打开，不依赖插件。
 
 ## 适用范围与启动
@@ -10,8 +12,8 @@
 
 ## 身份与存放（可见目录硬门禁）
 
-1. **可见目录唯一性**：新课程必须先确认用户可在 Finder 直接找到的可见目录 `course-home`：原资料进入 `<course-home>/资料/`，canonical 记录与学生产出默认进入 `<course-home>/学习产出/`，并告知用户实际绝对路径。
-2. **严禁新建到隐藏工作区，并明确旧课续学边界**：**新建课程**严禁在 `.codex/`、`.agents/`、`CODEX_HOME`、Worktree 副本或任何含 `SKILL.md` 的技能目录中创建或整理（脚本已拦截写入）。若当前 `pwd` 位于 `.codex/`（如 Codex Worktree 模式）或新课尚未给出可见 `course-home` 路径，**立即停下询问可见路径，并提醒切回 Codex Local 模式**；若沙箱权限阻挡写入目标 `course-home`，直接报错请求授权，**严禁静默回退到 `.codex` 或当前临时工作区**。**已建成的历史旧课**（包括经由可见软链接指向 `.codex` 历史记录，或无 `materials.json`、沿用只读原资料的旧课，由 `is_existing_course_root` 识别）允许五个模块沿原已确认课程根继续写记录、分析、题目与笔记，不强制现场迁移或补建假清单；任何路径迁移须另行确认。**含 `SKILL.md` 的全局/项目技能目录始终禁止写入任何个人课程记录**。
+1. **可见目录唯一性**：新课程必须先确认用户可在 文件管理器 直接找到的可见目录 `course-home`：原资料进入 `<course-home>/资料/`，canonical 记录与学生产出默认进入 `<course-home>/学习产出/`，并告知用户实际绝对路径。
+2. 新课程避开隐藏 Agent 目录、临时工作副本与技能目录。使用已确认的可见路径，缺路径才询问。权限不足时说明具体阻塞，不改存临时目录。已确认的历史旧课可沿原根续学，包括旧链接、无清单和只读来源的课程。已有路径不擅自迁移。任何含 `SKILL.md` 的目录均不存个人记录。
 3. **身份与迁移边界**：确认课程归属的学习者，不同学习者使用各自记录根目录；归属明确直接接续，归属不清先问一个必要问题，不在两个对话各建一份课程。已有记录先核对真实路径、来源和历史；全局 Skill 升级不自动迁移旧课程，不凭路径推定同一课程，不删除或覆写历史。
 
 | 记录 | 内容/维护者 |
@@ -49,11 +51,13 @@
 
 ## 写入与恢复
 
-优先使用本Skill的 `scripts/course_records.py`：先read取得内容和SHA，再write携带原SHA。写入会短等协作锁（默认最多2秒，可用--lock-timeout设置0–30秒）、核对旧版本、备份旧文件、原子替换；锁超时保留待保存正文并稍后回读重试；等到锁不代表拿到最新版本，旧SHA仍须匹配。旧版本不匹配时回读合并，不能强行覆盖。临时记录用note命令自动生成唯一ID。角色参数只防常见误写，不是平台权限隔离，不能绕过文件系统授权。
+优先使用本Skill的 `scripts/course_records.py`：先read取得内容和SHA，再write携带原SHA。写入会短等协作锁（默认最多2秒，可用--lock-timeout设置0–30秒）、核对旧版本、备份旧文件、原子替换；锁超时保留待保存正文并稍后回读重试；等到锁不代表拿到最新版本，旧SHA仍须匹配。旧版本不匹配时回读合并，不能强行覆盖。走 `course_delivery.py begin/finish` 正式交付时（含 `aside`/`lesson`/`feedback`），使用确定 ID 与 `write --expected absent` 或 `bundle` 匹配 `expected[].path`；脱离 `begin/finish` 的独立临时记录才用 `note` 自动生成唯一 ID。角色参数只防常见误写，不是平台权限隔离，不能绕过文件系统授权。
 
 ```text
 python3 <study-planner>/scripts/course_records.py read --root <课程目录> --path current.md
 python3 <study-planner>/scripts/course_records.py write --root <课程目录> --role main --path current.md --expected <上一步sha256或absent> --body-file <更新后的UTF-8文件>
+python3 <study-planner>/scripts/course_records.py write --root <课程目录> --role aside --path side-notes/<ID>.md --expected absent --body-file <本次答疑笔记>
+# 独立临时答疑（未走 begin/finish）可用 note 自动生成唯一文件名：
 python3 <study-planner>/scripts/course_records.py note --root <课程目录> --role aside --body-file <本次答疑笔记>
 ```
 
@@ -68,11 +72,11 @@ python3 <study-planner>/scripts/course_records.py bundle --root <课程目录> -
 
 文件名按已有实际记录选取，不批量迁移旧路径。read-set要求已有课程根目录，读取期间持有与写入相同的锁，返回每个文件的内容和SHA；协作写入不能插入其中。遇到锁超时保留当前课堂接续点、稍后重试；遇到未完成批次先恢复。普通read只读取一个文件，不能用先后几个read冒充同一快照。锁不会核验题意或阻止绕开助手的编辑，采用前仍检查关联结果的范围与内容。
 
-临时内容在side-notes；主课堂笔记用role main和kind lesson/practice。根目录及角色每次与当前课程核对。工具不可用时可顺序保存独立笔记，但共享计划的覆盖必须保留写前回读和备份；两个活跃对话无法保证写入安全时先保留独立条目，不称已同步。
+临时内容在 `side-notes/`（正式交付用 `--role aside` 配合确定 `side-notes/<ID>.md` 路径）；主课堂与批改记录用 `--role main` 写入确定 ID 的 `lessons/<ID>.md` / `practice/<ID>.md`（脱离 `begin/finish` 的独立草稿可用 `note --role main --kind lesson|practice`）。根目录及角色每次与当前课程核对。工具不可用时可顺序保存独立笔记，但共享计划的覆盖必须保留写前回读和备份；两个活跃对话无法保证写入安全时先保留独立条目，不称已同步。
 
 写后回读。保留用户手改内容；更正说明依据，用户已授权整理的指定原资料按移动工作流处理，原始字节不改写；只读保留或无法移动的例外明示，不能默认复制后声称移动。成功保存且本轮交付核验通过才报告对应结果；失败提供真实缺项与可复制的接续摘要。讲过、看过答案、提示后成功、独立成功与隔时保持分别记录；不保存内部思维过程或没有发生的错误。
 
-同一次课堂/计划更新同时改变记录、计划与检查点时，main优先用 `bundle` 提交关联更新，避免单文件写入中断后留下旧进度。先逐项read，准备UTF-8 JSON（CLI支持 `--body-file -` 从stdin读入）：`{"updates":[{"path":"lessons/<ID>.md","expected":"absent","content":"实际课堂正文"},{"path":"current.md","expected":"<原SHA>","content":"对应的检查点正文"}]}`，需要改计划/共同事实时加入同一批。**批改已有题目（`course_delivery.py --activity feedback`）除外**：该流程保持 `current.md` 不变直到核验通过，由 `practice/<ID>.md` 先写完后通过 `course_delivery.py finish --checkpoint-draft <草稿路径>` 在同一记录批次原子提交新断点、索引与回执（不要在 `feedback` 活动里提前 `bundle` 改写 `current.md`）。每项正文是完整更新后的文件，实际ID稳定且先与已有记录核对。全部角色、路径、JSON和旧SHA通过才更新公开记录，`current.md`最后写；未改内容保留原mtime。
+同一次课堂/计划更新同时改变记录、计划与检查点时，main优先用 `bundle` 提交关联更新，避免单文件写入中断后留下旧进度。先逐项read，准备UTF-8 JSON（CLI支持 `--body-file -` 从stdin读入）：`{"updates":[{"path":"lessons/<ID>.md","expected":"absent","content":"实际课堂正文"},{"path":"current.md","expected":"<原SHA>","content":"对应的检查点正文"}]}`，需要改计划/共同事实时加入同一批。**批改已有题目（`course_delivery.py begin --activity feedback`）除外**：该流程保持 `current.md` 不变直到核验通过，由 `practice/<ID>.md` 先写完后通过 `course_delivery.py finish --checkpoint-draft <草稿路径>` 在同一记录批次原子提交新断点、索引与回执（不要在 `feedback` 活动里提前 `bundle` 改写 `current.md`）。每项正文是完整更新后的文件，实际ID稳定且先与已有记录核对。全部角色、路径、JSON和旧SHA通过才更新公开记录，`current.md`最后写；未改内容保留原mtime。
 
 ```text
 python3 <study-planner>/scripts/course_records.py bundle --root <课程目录> --role main --body-file <关联更新.json>
@@ -81,7 +85,7 @@ python3 <study-planner>/scripts/course_records.py recover --root <课程目录> 
 
 批量提交是可恢复的顺序写入，并非所有文件同时原子替换。隐藏 `.course-records.pending.json` 保留中断恢复信息；存在时脚本拒绝read、read-set和普通写入。main可恢复两种批次，analyst只可用 `recover --role analyst` 恢复自己的分析批次，不能恢复或改写main的批次；aside/questions均不能恢复。恢复后回读相关记录，从实际位置接续，不能重发已保存的练习或补造学生回答。默认恢复完成该批更新；若检测到手改则保留手改、停止覆盖并报出冲突。需要取消未完成批次时有资格的角色可用 `recover --decision abort`：只回退仍匹配该批旧/新版本的文件，保留其他手改并报告路径，取消内容留 `.history/`；随后回读合并、重新核对断点再提交。新助手也能恢复旧版v1主线journal；中断中的批次应先恢复/取消，再回退Skill版本，旧助手不能恢复新增的v2journal。不能直接删journal绕过检查。journal无法解析或结构损坏时，保留它、当前课程记录和.history/，在诊断副本中对照可信备份；有可核验的原journal备份时先恢复它，再运行recover并回读关联记录。没有可靠恢复信息时保留独立接续摘要并停止共享覆盖，逐文件核实旧/新版本与检查点后再制定恢复方案，不能清除标记后把混合状态称为已恢复。
 
-写入及read-set支持macOS/Linux的POSIX锁；Windows共享写入/快照尚不支持，读取普通旧记录不要求锁库。工具不可用时仍保留独立笔记/可复制摘要，不能宣称已经安全同步。课程文件旧格式沿用，不需要批量迁移。
+写入及read-set支持macOS/Linux的POSIX锁；Windows 共享记录锁为实验性支持，全课程流程尚未验证，读取普通旧记录不要求锁库。工具不可用时仍保留独立笔记/可复制摘要，不能宣称已经安全同步。课程文件旧格式沿用，不需要批量迁移。
 
 协作锁、批次journal和旧版本备份保存在课程根目录的隐藏`.course-records.lock`、`.course-records.pending.json`与`.history/`中，属于恢复元数据，不是另一份课堂笔记。不擅自改Obsidian设置或删备份；用户要求调整备份存放时再选择位置。它们保护通过脚本的写入，外部编辑器不会自动遵守锁，手改仍需写前回读；不声称断电持久性、跨设备同步或任意外部编辑期间的多文件快照一致性。
 

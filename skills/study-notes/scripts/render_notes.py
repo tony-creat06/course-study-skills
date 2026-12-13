@@ -32,6 +32,8 @@ NOTE_MATH_ATTRS = set(fragments.MATH_ATTRS) | {'form'}
 NOTE_HTML_ATTRS = {tag: (set(fragments.HTML_ATTRS.get(tag, set())) | {'lang'}) for tag in NOTE_HTML_TAGS}
 KINDS = {'concept': '核心概念', 'term': '术语与表达', 'derivation': '推导', 'exam': '考试表达'}
 BASES = {'requirement': '课程明确要求', 'past-paper': '真题中出现过', 'reference': '自拟参考表达'}
+# Source attribution is separate from the role allowed to write a shared record.
+MODULE_ROOTS = {'study-planner': records.MAIN_FILES, 'course-study': {'materials.md', 'course-map.md'}}
 MODULE_PATHS = {'study-planner': {'practice'}, 'course-study': {'lessons', 'side-notes'},
                 'exam-analysis': {'exam'}, 'practice-builder': {'questions'}}
 
@@ -76,7 +78,7 @@ def source_list(data):
         rel = Path(path)
         if rel.is_absolute() or '..' in rel.parts or rel.as_posix() != path:
             raise ValueError('Feedback path must be a canonical course-relative path')
-        allowed = (module == 'study-planner' and path in records.MAIN_FILES) or (
+        allowed = path in MODULE_ROOTS.get(module, ()) or (
             len(rel.parts) >= 2 and rel.parts[0] in MODULE_PATHS[module] and rel.suffix in {'.md', '.json'})
         if not allowed:
             raise ValueError('Feedback path does not belong to ' + module)
@@ -294,11 +296,14 @@ def publish(root, relative, expected, data, html, lock_timeout=2.0, *, input_pat
         records.atomic_write(target, content)
         if target.read_bytes() != content:
             raise OSError('Note read-back verification failed')
+        records.track_records(root, [(target.relative_to(root).as_posix(), expected, records.digest(content))])
         return {'path': relative, 'sha256': records.digest(content), 'changed': True, 'backup': backup}
 
 
 def collect_anchors(data):
     """Return exact HTML anchor IDs for rendered sections/items, equations, and terms."""
+    if not isinstance(data, dict):
+        raise ValueError('Note draft must be a JSON object')
     def ref_anchor(kind, identity):
         return kind + '-' + hashlib.sha256(identity.encode('utf-8')).hexdigest()[:20]
 
@@ -349,6 +354,8 @@ class _HtmlAnchorExtractor(HTMLParser):
             elif self._capture[0] == 'term' and tag == 'th':
                 self._capture = ('term', self._capture[1], 'th')
                 self._buf = []
+        elif self._capture and self._capture[0] == 'term' and self._capture[2] == 'th' and tag == 'small':
+            self._buf.append(' ')
 
     def handle_data(self, data):
         if self._capture and self._capture[2] is not None:
@@ -415,6 +422,7 @@ def main():
         data = json.loads(input_bytes.decode('utf-8'))
         html = render(data, base_dir, dest_path=args.path if args.root is not None else None)
         if args.root is not None:
+            html = records.bind_page(args.root, html)
             result = publish(args.root, args.path, args.expected, data, html, args.lock_timeout,
                              input_path=source, input_sha256=(records.digest(input_bytes) if source is not None else None))
             result['anchors'] = collect_anchors(data)

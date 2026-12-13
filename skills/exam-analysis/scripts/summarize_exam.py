@@ -26,11 +26,11 @@ def valid_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
 
 
-def topic_list(value):
+def topic_list(value, field='topics'):
     if not isinstance(value, list) or any(not isinstance(t, str) or not t.strip() for t in value):
-        raise ValueError('topics must be a list of nonempty strings')
+        raise ValueError(field + ' must be a list of nonempty strings')
     if UNKNOWN in [t.strip() for t in value]:
-        raise ValueError('Use [] for unknown topics; 未分类 is reserved')
+        raise ValueError('Use [] for unknown ' + field + '; 未分类 is reserved')
     return sorted(set(t.strip() for t in value))
 
 
@@ -48,8 +48,8 @@ def analyze_paper(paper):
     if paper.get('kind') not in ('real', 'mock', 'practice'):
         raise ValueError('kind must be real, mock or practice')
     year = paper.get('exam_year')
-    if year is not None and (not isinstance(year, int) or isinstance(year, bool)):
-        raise ValueError('exam_year must be the actual integer year or null')
+    if year is not None and (not isinstance(year, int) or isinstance(year, bool) or not 1900 <= year <= 2100):
+        raise ValueError('exam_year must be a realistic integer year (1900-2100) or null')
     if not isinstance(paper.get('source'), str) or not paper['source'].strip():
         raise ValueError('Source/version is required')
     if not isinstance(paper.get('scope_complete'), bool):
@@ -60,6 +60,8 @@ def analyze_paper(paper):
     questions = paper.get('questions')
     if not isinstance(questions, list):
         raise ValueError('questions must be a list')
+    if paper['scope_complete'] and not questions:
+        raise ValueError('A complete paper must contain at least one question')
     seen = set()
     primary, coverage, abilities, mark_groups = Counter(), Counter(), Counter(), Counter()
     dimensions = {name: {'coverage': Counter(), 'marks': Counter(), 'parts': defaultdict(list), 'unclassified': 0}
@@ -95,9 +97,8 @@ def analyze_paper(paper):
             page = part.get('source_page')
             if page is not None and (not isinstance(page, int) or isinstance(page, bool) or page < 1):
                 raise ValueError('source_page must be a one-based PDF page or null')
-            topics = topic_list(part.get('topics'))
+            topics = topic_list(part.get('topics'), 'topics')
             question_topics.update(topics)
-            question_abilities.update(topic_list(part.get('abilities', [])))
             part_count += 1
             unclassified_parts += not bool(topics)
             marks = part.get('marks')
@@ -109,13 +110,14 @@ def analyze_paper(paper):
                 # One part is one allocation. Multiple topics form one joint group.
                 mark_groups[tuple(topics) if topics else (UNKNOWN,)] += marks
             for name, dimension in dimensions.items():
-                labels = topic_list(part.get(name, []))
+                labels = topic_list(part.get(name, []), name)
                 question_dimensions[name].update(labels)
                 dimension['unclassified'] += not bool(labels)
                 if marks is not None:
                     group = tuple(labels)
                     dimension['marks'][group] += marks
                     dimension['parts'][group].append({'question': identity, 'part': label, 'source_page': page})
+            question_abilities.update(question_dimensions['abilities'])
         coverage.update(question_topics or {UNKNOWN})
         abilities.update(question_abilities)
         for name, labels in question_dimensions.items():
@@ -125,10 +127,13 @@ def analyze_paper(paper):
     if expected is not None and not valid_number(expected):
         raise ValueError('expected_available_marks must be nonnegative or null')
     check = 'not_checked'
-    if expected is not None and paper['scope_complete'] and unknown_marks == 0:
-        if not math.isclose(known_marks, expected, abs_tol=1e-8):
-            raise ValueError('Complete paper available-mark total disagrees with expected_available_marks')
-        check = 'matched'
+    if expected is not None:
+        if known_marks > expected + 1e-8:
+            raise ValueError('Analyzed available marks exceed expected_available_marks')
+        if paper['scope_complete'] and unknown_marks == 0:
+            if not math.isclose(known_marks, expected, abs_tol=1e-8):
+                raise ValueError('Complete paper available-mark total disagrees with expected_available_marks')
+            check = 'matched'
     count = len(questions)
     if sum(primary.values()) != count:
         raise AssertionError('Primary-topic denominator mismatch')
@@ -174,16 +179,40 @@ def summarize(data):
         raise ValueError('papers must be a nonempty list')
     materials = collect_materials(data)
     seen, results, groups = set(), [], defaultdict(list)
+    sources = []
     for paper in papers:
         analysis = analyze_paper(paper)
         pid = paper['id'].strip()
         if pid in seen:
             raise ValueError('Duplicate paper id: ' + pid)
+        raw_locator = paper.get('paper_locator')
+        if raw_locator is None:
+            locator = ''
+        elif not isinstance(raw_locator, str) or not raw_locator.strip():
+            raise ValueError('paper_locator must identify a distinct paper in a compilation')
+        else:
+            locator = raw_locator
+        digest = paper.get('material_sha256') or None
+        source = ' '.join(paper['source'].casefold().split())
+        locator = ' '.join(locator.casefold().split())
+        kind, year = paper['kind'], paper.get('exam_year')
+        for old_hash, old_source, old_locator, old_kind, old_year in sources:
+            same_file = digest and old_hash == digest
+            same_label = (source == old_source and kind == old_kind
+                          and (year == old_year or None in (year, old_year)))
+            if not same_file and not same_label:
+                continue
+            if locator and old_locator and locator != old_locator:
+                continue
+            if not same_file and digest and old_hash and digest != old_hash:
+                continue  # separately versioned originals
+            raise ValueError('Duplicate paper source. Merge parts or identify both papers with distinct paper_locator values.')
+        sources.append((digest, source, locator, kind, year))
         seen.add(pid)
         results.append(dict(paper, id=pid, analysis=analysis))
         groups[(paper.get('exam_year'), paper['kind'])].append(results[-1])
     years = []
-    for (year, kind), entries in sorted(groups.items(), key=lambda pair: (str(pair[0][0]), pair[0][1])):
+    for (year, kind), entries in sorted(groups.items(), key=lambda pair: (pair[0][0] is None, pair[0][0] or 0, pair[0][1])):
         primary, coverage, abilities = Counter(), Counter(), Counter()
         for entry in entries:
             for field, counter in [('primary_topics', primary), ('topic_coverage', coverage), ('ability_coverage', abilities)]:
@@ -209,6 +238,7 @@ def main():
     parser.add_argument('--root', help='Shared course root for version-checked output')
     parser.add_argument('--path', help='Course-relative output path')
     parser.add_argument('--expected', help='SHA from course_records.py read, or absent')
+    parser.add_argument('--lock-timeout', type=float, default=2.0)
     args = parser.parse_args()
     try:
         protected = args.root is not None
@@ -236,7 +266,7 @@ def main():
         records = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(records)
         if protected:
-            saved = records.write_record(args.root, args.path, 'analyst', args.expected, content)
+            saved = records.write_record(args.root, args.path, 'analyst', args.expected, content, args.lock_timeout)
             print(json.dumps(dict(saved, papers=len(result['papers'])), ensure_ascii=False))
             return
         records.write_preview(destination, content.encode('utf-8'), '.json')

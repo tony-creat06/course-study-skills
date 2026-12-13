@@ -35,12 +35,12 @@ function studentText(root, range = null) {
         for (let i = 1; i < parts.length;) {
           if (tag(nodes[i]) === "mprescripts") { pre = true; i++; continue; }
           const pair = script(parts[i],false) + script(parts[i+1],true);
-          if (pre) left = pair + left; else right += pair;
+          if (pre) left += pair; else right += pair;
           i += 2;
         }
         return left + base + right;
       }
-      default: return nodes.length ? parts.join("") : node.textContent.trim();
+      default: return nodes.length ? parts.join("") : (t === "mtext" ? node.textContent.replace(/\s+/g, " ") : node.textContent.trim());
     }
   }
   function walk(node) {
@@ -51,14 +51,19 @@ function studentText(root, range = null) {
       const end = node === range.endContainer ? range.endOffset : node.nodeValue.length;
       return node.nodeValue.slice(start, end);
     }
-    if (range && node.nodeType === 1 && (["textarea", "input", "button", "select"].includes(tag(node))
+    const cls = node.nodeType === 1 ? (node.getAttribute?.("class") || "").split(/\s+/) : [];
+    const isChoiceBtn = tag(node) === "button" && (cls.includes("opt-btn") || cls.includes("nq-opt-btn"));
+    if (range && node.nodeType === 1 && (["textarea", "input", "select"].includes(tag(node))
+        || (tag(node) === "button" && !isChoiceBtn)
         || window.getComputedStyle(node).display === "none")) return "";
     if (node.hidden || ["script", "style", "template"].includes(tag(node))) return "";
     if (tag(node) === "math") return math(node);
     if (tag(node) === "img") return node.getAttribute("alt") || "";
     if (tag(node) === "details" && !node.open) return "";
     if (tag(node) === "tr") return [...node.children].map(walk).join("\t").trimEnd() + "\n";
-    const end = ["p", "br", "li", "div", "h1", "h2", "h3", "h4"].includes(tag(node)) ? "\n" : "";
+    const end = ["p", "br", "li", "div", "h1", "h2", "h3", "h4"].includes(tag(node))
+      ? "\n"
+      : (cls.includes("opt-key") || cls.includes("nq-key") ? " " : "");
     return [...node.childNodes].map(walk).join("") + end;
   }
   return walk(root).trim();

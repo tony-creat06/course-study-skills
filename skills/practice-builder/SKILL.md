@@ -5,15 +5,19 @@ description: Select or create course-grounded practice questions, variants, work
 
 # 题目与解析
 
+先按[本次意图](../study-planner/references/study-rounds.md)决定是否读进度。明确重学先隔离，禁止先读旧断点、记忆或画像。主流程只执行一次 `restart`，有本轮交接就沿用。续学只用 `status` 返回的活动根。
+
 根据课程资料与考试依据设计可用练习，每题明确知识点与所测能力，先解后核再交付；**不自行制定学习路线、不预填学生作答或宣称学生掌握。**
 
-**学生输出**：讲解、题目、反馈和文件均按[统一阅读与排版规范](../study-planner/references/student-output.md)。聊天和 Markdown 直接用可读文字与 Unicode，如 E = ½mv²。禁止向学生输出 LaTeX 源码、未渲染标记或用代码块包公式。复杂公式另附核验过的排版并在对话中讲清；发送前逐段自检。
+按[学生输出规范](../study-planner/references/student-output.md)逐段核对。聊天和 Markdown 用可读文字及 Unicode，如 E = ½mv²。禁止 LaTeX 源码、未渲染标记和代码块公式。复杂式附核验过的排版并讲清含义。
+
+**让练习检验新的判断**。按[示范、撤除帮助与迁移](../study-planner/references/learning.md)从学生上次实际卡点选题。分开看模型、方法、适用条件、运算和解释。会列式就跳过同型代入。未见过的变式和隔时复测优先保留给真正需要观察的能力。
 
 ## 边界与接收
 
-1. **启用与路径**：遵循[共同记录约定](../study-planner/references/coordination.md)的系统课程范围；明确点名本 Skill 时可单独设计或核对题目。可归档新课由主流程完成资料移动归档与索引；只读引用或单份讲义试学时，沿用规划确认的可写产出目录与 `source_paths` / 只读登记记录直接出题，不强迫先搬移原资料；普通续学只取当前必要来源。新建课程严禁写入 `.codex/` 等隐藏目录，已确认的历史旧课允许沿原课程根继续写入 `questions/` 与 `quizzes/`，Skill 目录始终禁止写入。
+1. 遵循[共同约定](../study-planner/references/coordination.md)。新课只进可见目录，旧课沿原路径。明确点名可单独出题或核题。归档由主流程负责。只读试学按 `source_paths` 或已登记来源出题，普通续学只取必要原文。
 2. **目标与支持阶梯**：沿用规划或用户指定的用途（课堂示范 / 课后小练 / 单元综合 / 模拟）、所测能力、已讲范围、薄弱点与时间限制；需要从示范过渡到独立解题或设计方法选择时读[练习支持与方法选择](references/practice-progression.md)。
-3. **文件分离**：新题干保存于 `questions/prompts/<ID>.md`，对应完整作者解析保存于 `questions/solutions/<ID>.md`（沿用同一稳定 ID；既有旧路径保留）；临时答疑优先直接讲解并记 `side-notes/`。
+3. **文件分离**。已有断点的单题可用[单题快速交付](../study-planner/references/course-files.md#单题快速交付)。核验题干与解析后再把题干发给学生：新题干保存于 `questions/prompts/<ID>.md`，对应完整作者解析保存于 `questions/solutions/<ID>.md`（沿用同一稳定 ID；既有旧路径保留）；临时答疑优先直接讲解并记 `side-notes/`。
 
 ## 选题来源与设计准则
 

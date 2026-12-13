@@ -1,12 +1,28 @@
 # Course Study Skills
 
-Five coordinated [Codex](https://developers.openai.com/codex/skills) skills for course self-study and exam preparation.
+Five coordinated [Agent Skills](https://agentskills.io/specification) for learning a course from your own materials. Start a lesson, get a hint, practise on a new problem, and return later to see what you can do independently.
 
-This **v0.6.1** bundle uses [shared student output rules](skills/study-planner/references/student-output.md) for all five skills. Chat and Markdown use readable notation. Offline readers validate native MathML, keep formulas intact in tutor prompts and isolate recall questions from hidden answers. Chapter notes support [symbol context and optional interactive parameter plots](skills/study-notes/references/offline-notes.md).
+**v0.9.1** keeps pre-restudy feedback out of current recommendations, checks pending reviews before publication and adds time-ordered trajectory plots. A [single-task shortcut](skills/study-planner/references/course-files.md#单题快速交付) saves a new practice pair or feedback with the same version checks as the full workflow.
 
-The planner prioritizes the active round of study and tracks short lessons awaiting chapter notes in `status.deferred_notes`. A matching classroom snapshot and included or merged topic coverage in a verified chapter clear each reminder. Existing courses keep their history. Regenerate a page from its source to update its embedded behavior. Teaching and feedback now distinguish method choice, assumptions, transfer and delayed retention.
+The suite uses [shared student output rules](skills/study-planner/references/student-output.md) for all five skills. Chat and Markdown use readable notation. Offline readers validate native MathML, keep formulas intact in tutor prompts and isolate recall questions from hidden answers. Chapter notes support [symbol context and optional interactive parameter plots](skills/study-notes/references/offline-notes.md).
+
+The planner prioritizes the active round of study and tracks short lessons awaiting chapter notes in `status.deferred_notes`. A matching classroom snapshot and included or merged topic coverage in a verified chapter clear each reminder. Existing courses keep their history. Teaching and feedback now distinguish method choice, assumptions, transfer and delayed retention.
 
 The bundle is for sustained, systematic course teaching from a usable set of lecture notes, slides, classroom transcripts, handwritten notes, prescribed texts, teacher exercises, past papers, marking schemes, and revision materials. Uploading a complete term in advance is not required. Lab procedures, apparatus operation, risk assessments, experimental data, lab reports and isolated questions do not implicitly start the suite. Explicit component invocation remains available. It keeps one course plan and separates teaching, evidence-based exam analysis, and question design so that these responsibilities do not conflict.
+
+## Measuring learning
+
+Ask “我现在能独立做哪一步，下一步最值得练什么？” or run the following from the bundle root with `ACTIVE_ROOT` set to the active course record directory.
+
+```sh
+python3 -B skills/study-planner/scripts/course_delivery.py evidence --root "$ACTIVE_ROOT" --student
+```
+
+Add `--goal "摩擦功"` for a specific recorded goal. The Chinese summary shows up to three recent skills and one suggested next exercise. Omit both options for the full JSON trail. Chapter restudy stays separate from the main course.
+
+The [teaching and evidence guide](skills/study-planner/references/learning.md) connects lesson decisions to observed work. Use `course_delivery.py evidence --root <active-root>` to inspect verified feedback by goal and dimension. Baseline and comparable new tasks, supported practice, transfer and delayed probes stay separate. Missing evidence is unknown. No scores are inferred from attendance or page interactions. Feedback annotations must match visible work for the individual question. Delayed retention needs a prior independent success for that skill. The quiz report separates unanswered questions and suggests a next step. In chapter notes, hints and retries remain visible in the current session's results.
+
+For task creation, use the current root and pass the latest `round_token` in the begin request JSON. Chapter returns update review items while preserving the main checkpoint. Archive removal preserves unknown and edited files. See [study rounds](skills/study-planner/references/study-rounds.md).
 
 ## Included skills
 
@@ -20,54 +36,86 @@ The bundle is for sustained, systematic course teaching from a usable set of lec
 
 `study-planner` is the normal entry point. The other four skills can also be invoked directly for a focused task.
 
-## Install
+## Compatibility and installation
 
-Install all five skills from the same version. Use Codex on macOS or Linux with Python 3.11 or newer. The helpers use Python's standard library and POSIX file locking; no Obsidian plugin, API key, or project-specific development files are required. Codex needs permission to move the specified materials and write the visible course directory you choose; an explicitly retained read-only source is handled as a declared exception. Check `python3 --version` first; if it is older than 3.11, use a supported Python interpreter for the commands below.
+Choose an agent that reads `SKILL.md`, can open references and scripts in sibling skill folders, and can run local Python 3.11+ with access to your chosen course directory. The helpers use the Python standard library. A chat-only client can follow the teaching instructions but cannot verify saved progress or build the offline pages without file and command access.
 
-Install all five folders together in the same skills directory: they use relative paths to shared helpers. From the root of this checkout or extracted bundle, for a fresh user-wide installation use Codex's documented `~/.agents/skills/` directory:
+- **Skill discovery** depends on the host. Use its skill directory and invocation syntax. For example, [Google Antigravity](https://antigravity.google/docs/skills/) documents a workspace directory at `.agents/skills/`. Hosts may also support a global directory. The optional `agents/openai.yaml` files provide UI metadata for hosts that read them.
+- **Course files** belong in a visible directory outside the skill installation. Grant read access to the selected sources and write access to the output directory. Move originals only for a requested managed archive.
+- **Operating systems**. Use macOS or Linux for the full workflow. Native Windows record locking is experimental. The complete material and publishing workflows still need Windows validation.
 
-```bash
-mkdir -p ~/.agents/skills
-cp -R skills/study-planner skills/course-study skills/exam-analysis skills/practice-builder skills/study-notes ~/.agents/skills/
+Get a [release archive and matching SHA256 checksum](https://github.com/tony-creat06/course-study-skills/releases) or use this checkout. Install all five directories under `skills/` side by side at the same version. Each installed directory should directly contain its own `SKILL.md`. Copying a single skill breaks relative links to shared tools.
+
+For a fresh installation on macOS or Linux, set `SKILLS_DIR` to your host's actual skills directory. Run this from the extracted bundle or repository root.
+
+```sh
+python3 --version
+(
+  set -eu
+  : "${SKILLS_DIR:?Set SKILLS_DIR to the directory your agent reads}"
+  mkdir -p "$SKILLS_DIR"
+  for name in study-planner course-study exam-analysis practice-builder study-notes; do
+    src="skills/$name"
+    test -f "$src/SKILL.md"
+    target="$SKILLS_DIR/$name"
+    if [ -e "$target" ] || [ -L "$target" ]; then
+      echo "Existing installation at $target. Follow the upgrade instructions." >&2
+      exit 1
+    fi
+  done
+  for name in study-planner course-study exam-analysis practice-builder study-notes; do
+    src="skills/$name"
+    cp -R "$src" "$SKILLS_DIR/$name"
+  done
+  python3 -B "$SKILLS_DIR/study-planner/scripts/course_delivery.py" --help
+)
 ```
 
-For published versions, use the [release archives](https://github.com/tony-creat06/course-study-skills/releases) with their accompanying SHA256 checksums. The built-in Skill Installer can also install the five repository paths under `skills/` at one common ref. Check the version in the downloaded README before replacing a local build.
-
-For an upgrade, use the directory from which your existing skills are loaded, including `~/.codex/skills/` on installations already using that location. Do not create a second copy with the same names in another searched directory. Back up all five folders, preserve personal edits, and replace the bundle together. Finish or abort pending course-record bundles using the current writer before replacement. Keep course materials and personal learning records outside the installed skills; upgrading does not require migrating those records. Older downloaded ZIPs retain their original version.
-
-Codex detects skill updates automatically; if the changes do not appear, restart it. See the [official skills and loading instructions](https://learn.chatgpt.com/docs/build-skills). The historical [v0.2.8 release](https://github.com/tony-creat06/course-study-skills/releases/tag/v0.2.8) remains available as the four-skill version.
+For upgrades, finish or recover pending course record and material transactions first. Back up the existing five directories and check for local edits. Update them together at their original location, avoiding duplicate installations. Reload skills in your agent and check that it can find `study-planner`. Existing courses stay in place. Regenerate saved HTML pages from their original drafts to pick up new page behavior.
 
 ## Start studying
+
+Use plain requests such as the examples below. If your agent needs an explicit selection, choose `study-planner` first.
+
+An explicit [fresh start](skills/study-planner/references/study-rounds.md) creates a separate study round. Original sources can be shared. Lesson history, pending work, quiz feedback and saved browser answers stay separate. The course portal and `status --root` follow the active round. Always use the returned root for subsequent commands. Restarting preserves older files and does not erase platform memory.
+
+```text
+忽略以往进度，沿用本套讲义，从第一课重新学，用标准大学步幅。
+只重学第三章，保留其他章节的进度。
+回到主线，继续学习。
+```
 
 For an existing course with saved records:
 
 ```text
-$study-planner 继续学习课程 X，读取已有课程记录并安排下一段。
+继续学习课程 X，读取已有课程记录并安排下一段。
 ```
 
 For a quick start from a single handout or read-only folder kept in place (no full archive move required first), name the material path and a visible course output directory:
 
 ```text
-$study-planner 按这份讲义（<单份讲义或只读目录路径>）从头学，原文件保留在原处，学习产出放到 <可见课程目录>，先讲第一段。
+按这份讲义（<单份讲义或只读目录路径>）从头学，原文件保留在原处，学习产出放到 <可见课程目录>，先讲第一段。
 ```
 
 For a full new course with a batch of raw materials to organize into a managed course folder, state its identity, the raw material paths, and a visible course directory:
 
 ```text
-$study-planner 我想从零系统学习课程 X。请将 <原资料路径> 中的全部课程资料移入 <可见课程目录>，完成分类和章节索引，再开始教学。
+我想从零系统学习课程 X。请将 <原资料路径> 中的全部课程资料移入 <可见课程目录>，完成分类和章节索引，再开始教学。
 ```
 
 The skills treat learner-provided materials as the primary source. Recent two to three years of past papers are the highest-priority evidence for exam style; teacher exercises establish course emphasis; older papers are secondary. AI-authored variants and new questions supplement the limited supply of original questions, and are explicitly labelled as such.
 
 ## What is included and excluded
 
-This repository contains only the reusable skill instructions and their small standard-library Python helpers. It does not contain lecture notes, past papers, answers, personal progress, student work, or other course materials.
+The repository contains five reusable skills, Python helpers, offline HTML assets and synthetic tests. Personal course materials, progress and learner responses stay outside the bundle.
 
-Version 0.3 adds complete chapter/course notes and the material-intake workflow to the v0.2.8 evidence baseline. Patch 0.3.1 fixes currency-text rejection, protects scratch outputs from overwrites, and verifies the rendered note input under the publication lock. Scratch outputs require a new `.html` filename for notes/reviews or `.json` for statistics; shared updates keep the existing version-checked mode. Related exam records, profiles and statistics are saved as a recoverable `analyst` bundle. The planner reads them with `read-set`, which holds the writer's lock across all requested files, then passes the same evidence snapshot to teaching and question design. Interrupted publication blocks shared reads until recovery. Analysts may recover their own exam bundle; only the planner's `main` role can change the shared plan or checkpoint. The current writer also recovers older v1 main journals.
+Use a new `.html` file for a note or review preview and a new `.json` file for draft statistics. Shared updates check the expected file version. When publishing notes, the renderer checks the saved draft and source versions under the course lock.
+
+Exam records, profiles and statistics form a recoverable `analyst` bundle. The planner reads one consistent snapshot with `read-set` and shares it with teaching and question design. An interrupted bundle blocks shared reads until recovery. Analysts can recover their own exam bundle. Only the planner’s `main` role can change the shared plan or checkpoint. The writer also supports recovery of older v1 main journals.
 
 The planner compares source-backed question styles, ability chains and observed mark allocations with existing teaching and practice, then records specific supplements and their actual coverage. History, partial-paper marks and personal priorities remain distinct. Summary fields preserve joint allocations and source parts; missing style labels stay unclassified. When the exam is near and time is insufficient, the planner changes the same plan, prioritizes the necessary teaching and practice, and records deferred depth for later completion. Analysis supplies evidence rather than maintaining a competing schedule.
 
-Numeric unclosed-formula and common raw-LaTeX checks, author solutions versus student delivery, and recoverable learning-record saves remain included. Writing and `read-set` support POSIX locking on macOS/Linux; Windows coordination has not been implemented or tested. A bundle updates files in sequence with explicit finish/abort recovery. The lock coordinates helper users; separate single-file writes and external editors do not automatically become a consistent exam publication. Content and source checks remain necessary. Complete any pending bundle before rolling back to an older writer, which cannot recover v2 journals. Existing course formats remain readable without migration.
+Numeric unclosed-formula and common raw-LaTeX checks, author solutions versus student delivery, and recoverable learning-record saves remain included. Shared writes and `read-set` use POSIX locks on macOS and Linux. The experimental Windows backend uses a byte-range lock on the same coordination file. A bundle updates files in sequence with explicit finish/abort recovery. The lock coordinates helper users; separate single-file writes and external editors do not automatically become a consistent exam publication. Content and source checks remain necessary. Complete any pending bundle before rolling back to an older writer, which cannot recover v2 journals. Existing course formats remain readable without migration.
 
 The personal teaching-experience loop remains lightweight: reuse relevant strategies, record concrete feedback and problems, apply a small adjustment, and retain, revise or retire it from later observations. Each learner's strategies stay in their own records. Without new evidence, strategies can remain unchanged; each run is not guaranteed to improve learning.
 
@@ -77,7 +125,7 @@ Helper regressions and bounded simulated use check software and workflow behavio
 
 ## Materials and course files
 
-Each new course uses a visible `course-home`: raw materials belong in `<course-home>/资料/`, and canonical records and student outputs default to `<course-home>/学习产出/`. Setup, `course_files.py init`, and `course_records.py` writes all enforce visible directories and reject hidden `.codex/`, `.agents/`, `CODEX_HOME`, or `SKILL.md` directories — never silently falling back to a hidden workspace. When using Codex desktop, run the session in **Local** mode on your chosen course folder (rather than Worktree mode under `.codex/worktrees/`). Existing course histories and paths are not moved by a global Skill upgrade; any later migration first checks the actual records, source paths and authorization.
+Choose a visible `course-home`. Managed materials go in `<course-home>/资料/` and course records and student outputs default to `<course-home>/学习产出/`. Keep them outside hidden agent directories, temporary worktrees and folders containing `SKILL.md`. Check the actual sources, paths and permission before any separate migration of an existing course.
 
 Two starting modes are supported so you do not have to reorganize a whole folder before trying one handout:
 
@@ -106,13 +154,15 @@ Each HTML file is self-contained: native MathML, embedded images, inline styles 
 
 ## Development checks
 
+Use the [progress and teaching replays](tests/learner_replay.md) to check how the model handles chapter restarts, hints and questions about progress in a temporary course.
+
 Run `python3 -B -m unittest discover -s tests -v` for helper regressions (install Node.js in the verification environment as well so the embedded quiz/frontend behavior tests in `tests/test_quiz_behavior.py`, `tests/test_frontend_behavior.py` and `tests/test_student_output.py` run instead of skipping). Mathematical note checks are read-only:
 
 ```bash
 python3 skills/course-study/scripts/check_math.py --student lesson.md chapter.html
 ```
 
-The default student check blocks common formula source and malformed MathML. Use `--syntax-only` to inspect legacy Markdown with delimited math. The checker cannot verify every possible command, visual layout or mathematical meaning. Inspect the rendered output as well. Test data in this repository is synthetic and contains no learner records or course PDFs. Record tests include real subprocess interruptions of main and analyst bundles, recovery, stale writes, manual edits, role boundaries and a reader waiting for a complete exam batch. Local release checks run on macOS; `.github/workflows/ci.yml` adds automated Ubuntu Linux and macOS checks (Python 3.11/3.12 + Node.js) and `.github/workflows/release.yml` builds and verifies the tagged release ZIP and SHA256 bundle. Simulated platform fallback tests do not establish Windows support.
+The default student check blocks common formula source and malformed MathML. Use `--syntax-only` to inspect legacy Markdown with delimited math. The checker cannot verify every possible command, visual layout or mathematical meaning. Inspect the rendered output as well. Test data in this repository is synthetic and contains no learner records or course PDFs. Record tests include real subprocess interruptions of main and analyst bundles, recovery, stale writes, manual edits, role boundaries and a reader waiting for a complete exam batch. Local release checks run on macOS; `.github/workflows/ci.yml` adds automated Ubuntu Linux and macOS checks (Python 3.11/3.12 + Node.js) and `.github/workflows/release.yml` builds and verifies the tagged release ZIP and SHA256 bundle. A separate Windows job exercises locking and shared record operations. A full Windows course run remains unverified.
 
 ## Design references
 

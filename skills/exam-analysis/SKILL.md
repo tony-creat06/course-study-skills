@@ -5,13 +5,17 @@ description: Analyze past papers, marking schemes and current requirements into 
 
 # 考试要求与历年卷分析
 
+先按[本次意图](../study-planner/references/study-rounds.md)决定是否读进度。明确重学先隔离，禁止先读旧断点、记忆或画像。主流程只执行一次 `restart`，有本轮交接就沿用。续学只用 `status` 返回的活动根。
+
 产出规划、教师与出题可共用的可追溯考试依据，保留来源、统计口径与适用边界；**不维护第二套学习计划、不修改课堂进度或学生掌握记录。**
 
-**学生输出**：讲解、题目、反馈和文件均按[统一阅读与排版规范](../study-planner/references/student-output.md)。聊天和 Markdown 直接用可读文字与 Unicode，如 E = ½mv²。禁止向学生输出 LaTeX 源码、未渲染标记或用代码块包公式。复杂公式另附核验过的排版并在对话中讲清；发送前逐段自检。
+按[学生输出规范](../study-planner/references/student-output.md)逐段核对。聊天和 Markdown 用可读文字及 Unicode，如 E = ½mv²。禁止 LaTeX 源码、未渲染标记和代码块公式。复杂式附核验过的排版并讲清含义。
+
+在分析中区分题目考查的判断和后续计算，指出同表象不同原理、同原理不同表象的真实小问及出处，供后续交错出题。试卷频次不证明学生在哪一步薄弱。
 
 ## 边界与范围核验
 
-1. **启用与路径**：遵循[共同记录约定](../study-planner/references/coordination.md)的系统课程范围；明确点名本 Skill 时可单独分析指定试卷。可归档的新卷先由主流程归档并运行 `verify --materials-only`，按本批资料 ID 与版本更新 `exam/`。引用只读原卷时，核对本次使用的原文件并以 `source_paths` 记录依据，无需归档。普通续学按当前范围检查。新建课程严禁写入 `.codex/` 等隐藏目录，已确认的历史旧课允许沿原课程根继续写入 `exam/`（`analyst` 角色），全局 Skill 目录始终禁止写入。
+1. 遵循[共同约定](../study-planner/references/coordination.md)。新课只进可见目录，旧课沿原路径。指定试卷可单独分析。已授权归档的新卷核对 `verify --materials-only` 和版本后用 analyst 更新 exam/。只读原卷用 source_paths 引用。
 2. **核对现行要求与来源口径**：沿用已知课程身份、学年与考核形式；分别记录封面日期、适用学年与文件名，明确区分正式真题、mock、练习卷与老师 revision/公式表/评分说明，并在结论中显式区分 **`现年要求` / `某份老师题` / `从讲义改编` / `未核实`**；任何“不考 / 删减”的排除结论均须限定在对应适用学年，不把旧卷或单一年份说明跨学年泛化，也不用近期未考排除必学内容。缺关键信息从材料核对，确实无法判断才问一个问题。
 
 ## 逐题理解与统计规范

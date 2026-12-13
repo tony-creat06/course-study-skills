@@ -59,6 +59,13 @@ def is_currency_dollar(text, position):
         return False
     end = match.end()
     following = text[end:end + 1]
+    # Allow closing Markdown emphasis (*$5*, **$5**) without accepting multiplication ($5*x).
+    if following == '*' and position > 0 and text[position - 1] == '*':
+        after_emph = text[end:].lstrip('*')
+        next_ch = after_emph[:1]
+        if not next_ch or next_ch.isspace() or next_ch in '.,;:!?，。；：！？、（）【】()[]—–-' or '\u3400' <= next_ch <= '\u9fff':
+            end = len(text) - len(after_emph)
+            following = next_ch
     # Do not accept a numeric prefix of a variable, long decimal, or expression.
     if following and (following.isalnum() and not '\u3400' <= following <= '\u9fff'):
         return False
@@ -138,16 +145,24 @@ RAW_TEX = re.compile(
     r'|\\[()\[\]]|\\(?:boxed|lvert|rvert|lVert|rVert|cdotp|quad|qquad|displaystyle|limits|dots|'
     r'mathring|overset|underset|varnothing|mathop|mathbin|mathrel|bigl|bigr|bold|imath|jmath|Re|Im|pmatrix|'
     r'textstyle|scriptscriptstyle|scriptstyle|hspace|mathbbm|'
-    r'longrightarrow|longleftarrow|subsetneq|'
+    r'Longrightarrow|Longleftarrow|Longleftrightarrow|longleftrightarrow|longmapsto|'
+    r'searrow|swarrow|nearrow|nwarrow|varpropto|nleq|ngeq|oiint|oiiint|iiiint|'
+    r'longrightarrow|longleftarrow|subsetneq|uparrow|downarrow|Uparrow|Downarrow|updownarrow|Updownarrow|'
+    r'lnot|neg|land|lor|nexists|therefore|because|surd|odot|prime|dag|varkappa|'
     r'geqslant|leqslant|wedge|vee|mid|Vert|vert|lbrace|rbrace|lceil|rceil|lfloor|rfloor|'
     r'\w{2,}(?=\s*\{))(?![A-Za-z])|(?<![\w\\])(?:frac|dfrac|sqrt|mathrm|mathbf)\s*\{')
 _WINDOWS_PATH = re.compile(r'\b[A-Za-z]:\\(?:[^\\\s<>{}]+\\[^\s<>]*|[^\\\s<>{}]+\.[A-Za-z0-9]+)')
 _SHELL_ENV_VAR = re.compile(r'(?<!\\)\$[A-Z][A-Z0-9_]{1,}\b')
-_SUITE_SKILL = re.compile(r'(?<!\\)\$(?:study-planner|course-study|exam-analysis|practice-builder|study-notes)(?![A-Za-z0-9_-])')
-_STRICT_SUBSUP = re.compile(r'[_^]\s*\{|(?<![a-zA-Z0-9_])[A-Za-zΑ-ω]_(?:\d+|[a-zA-ZΑ-ω])(?![a-zA-Z0-9_])|[A-Za-zΑ-ω0-9)]\^(?:[-+−]?\d|[a-zA-Z(])')
+_SUITE_SKILL = re.compile(r'\$(?:study-planner|course-study|exam-analysis|practice-builder|study-notes)(?![A-Za-z0-9_-])')
+_STRICT_SUBSUP = re.compile(r'[_^]\s*\{|(?<![a-zA-Z0-9_])[A-Za-zΑ-ω]_(?:\d+|[a-zA-ZΑ-ω]|net|kin|pot|max|min|avg|rms|total|ext|int|eff|cm|eq|initial|final|in|out|ref|crit|rot|rad|rel|tot|period|Av|mean|peak|loss|fric|drag|spring|rest|grav|air|[A-Za-z]{2,12}(?=\s*[=<>≈±×÷∝]))(?![a-zA-Z0-9_])|[A-Za-zΑ-ω0-9)]\^(?:[-+−]?\d|[a-zA-Z(])')
 
 # Ignore filename/URL underscores only for the ambiguous subscript heuristic.
 _FILE_TOKEN = re.compile(r'(?:https?://[^\s<>]+|(?:[\w.-]+/)*[\w.-]+\.(?:html?|pdf|md|json|csv|txt|py|png|jpe?g|svg|ipynb)\b)', re.I)
+# Catch spaced source notation in prose, without treating Python XOR or a file path as a formula.
+_SPACED_MATH = re.compile(
+    r'(?<=[A-Za-zΑ-ω0-9)])\s*\^\s*(?:[-+−]?\s*\d|[A-Za-zΑ-ω(])'
+    r'|(?<![A-Za-z0-9_])[A-Za-zΑ-ω]\s*_\s*(?:\d+|[A-Za-zΑ-ω])(?![A-Za-z0-9_])'
+    r'|(?<=[A-Za-zΑ-ω0-9²³)])\s*\\[,;:!](?=\s*[A-Za-zΑ-ω0-9(\\])')
 _MATH_TAG = re.compile(r'(?<![a-zA-Z0-9_])m_(?:inline|block|display)\s*\(|</?(?:math|mfrac|mrow|msup|msub|msubsup|mroot|msqrt|mtable|mi|mn|mo|mtext)(?=[\s/>])', re.I)
 _LETTER_INDEX = re.compile(r'(?<![A-Za-zΑ-ω0-9_])([A-Za-zΑ-ω])_([a-zA-ZΑ-ω])(?![A-Za-zΑ-ω0-9_^])')
 
@@ -169,19 +184,30 @@ def find_raw_math_token(value, *, strict=False, in_code=False):
     inspected = _WINDOWS_PATH.sub('', value or '')
     if in_code:
         inspected = _SHELL_ENV_VAR.sub('', inspected)
-    inspected = _SUITE_SKILL.sub('', inspected)
+    inspected = _SUITE_SKILL.sub(lambda m: m.group(0) if _escaped(inspected, m.start()) else '', inspected)
     m = RAW_TEX.search(inspected)
     if m:
         return m.group(0)
     if strict:
+        # A standalone unrecognized command surrounded by mathematical context is suspect.
+        if not in_code:
+            unknown = re.search(r'(?<![\w./:\\])\\[A-Za-z]{2,}(?![A-Za-z./\\])', inspected)
+            if unknown and re.search(r'[=≈≠≤≥∫∑→⇒↘±∝]|[α-ωΑ-Ω]|(?:^|\s)[A-Za-z](?=\s|$)|箭头|推导|公式|符号|积分|向量|方向', inspected):
+                return unknown[0]
         candidates = _FILE_TOKEN.sub('', inspected)
         if in_code and _PROGRAM.match(candidates):
             candidates = re.sub(r'\b[A-Za-z]\w*_\w+\b', '', candidates)
         m2 = _MATH_TAG.search(inspected) or _STRICT_SUBSUP.search(candidates)
+        if not m2 and not in_code:
+            m2 = _SPACED_MATH.search(candidates)
         if m2:
             return m2.group(0)
     if has_math_dollars(inspected):
-        idx = inspected.find('$')
+        idx = next(
+            (i for i, ch in enumerate(inspected)
+             if ch == '$' and not _escaped(inspected, i) and not is_currency_dollar(inspected, i)),
+            inspected.find('$'),
+        )
         return inspected[max(0, idx - 6):idx + 18].strip() or '$'
     return None
 
@@ -200,14 +226,18 @@ def student_issues(source):
         marker = re.match(r'^\s*(`{3,}|~{3,})\s*([\w+-]*)', line)
         if marker:
             if not fence:
-                fence = marker[1]
-                program = marker[2].lower() in {'python', 'py', 'javascript', 'js', 'c', 'cpp', 'r', 'matlab', 'julia', 'bash', 'sh'}
+                if marker[1][0] != '`' or '`' not in line[marker.end():]:
+                    fence = marker[1]
+                    program = marker[2].lower() in {'python', 'py', 'javascript', 'js', 'c', 'cpp', 'r', 'matlab', 'julia', 'bash', 'sh'}
             elif line.strip().strip(fence[0]) == '' and len(marker[1]) >= len(fence):
                 fence, program = '', False
         inspected = _SHELL_ENV_VAR.sub('', line)
         if program:
             inspected = re.sub(r'\b[A-Za-z]\w*_\w+\b', '', inspected)
-        token = find_raw_math_token(inspected, strict=True)
+        token = find_raw_math_token(inspected, strict=True, in_code=program)
+        if not token and not fence and ('<' in inspected or '*' in inspected):
+            joined = re.sub(r'</?(?:span|strong|b|em|i|mark|small)\b[^>]*>|\*{1,3}', '', inspected, flags=re.I)
+            token = find_raw_math_token(joined, strict=True)
         if token:
             issues.append({'line': index, 'column': max(0, line.find(token)) + 1,
                            'kind': 'raw-math', 'severity': 'error',
@@ -284,6 +314,14 @@ class StudentPage(HTMLParser):
         self.sources = []
         self.included_sources = set()
         self.unresolved_sources = set()
+        self.prose = []
+
+    def boundary(self, tag):
+        # Inline emphasis can split one visible command across several text nodes.
+        if tag not in {'span', 'b', 'i', 'em', 'strong', 'small', 'a', 'mark', 'u', 's', 'abbr'}:
+            if len(self.prose) > 1:
+                self.inspect(''.join(self.prose))
+            self.prose.clear()
 
     def inspect(self, value):
         if find_raw_math_token(value, strict=True, in_code=bool(self.code)):
@@ -292,6 +330,7 @@ class StudentPage(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if self.skip:
             return
+        self.boundary(tag)
         if tag in {'script', 'style'}:
             self.skip = tag
             return
@@ -326,6 +365,7 @@ class StudentPage(HTMLParser):
             if self.skip == tag:
                 self.skip = None
             return
+        self.boundary(tag)
         if tag in {'code', 'pre'}:
             self.code = max(0, self.code - 1)
         if self.stack:
@@ -339,6 +379,8 @@ class StudentPage(HTMLParser):
         if self.skip:
             return
         self.inspect(data)
+        if not self.stack and not self.code:
+            self.prose.append(data)
         if self.stack:
             node = self.stack[-1]
             if len(node):
@@ -348,5 +390,6 @@ class StudentPage(HTMLParser):
 
     def close(self):
         super().close()
+        self.boundary('document')
         if self.stack:
             raise ValueError('Unclosed MathML')

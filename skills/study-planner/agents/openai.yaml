@@ -1,4 +1,4 @@
 interface:
   display_name: "私人学习规划"
   short_description: "组织成套资料支持的持续课程学习、练习与复习，维护一套可追踪计划。"
-  default_prompt: "请用 $study-planner 接续当前系统课程，检查新增资料并根据真实学习记录选择下一步。"
+  default_prompt: "请用 $study-planner 按我本次要求选择全新重学、接续或局部答疑，只使用当前轮次的学习记录。"

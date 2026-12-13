@@ -117,6 +117,7 @@
   const shuffleQuizBtn = document.querySelector("[data-shuffle-quiz]");
   const examSubmitBtn = document.querySelector("[data-exam-submit]");
   const openSummaryBtn = document.querySelector("[data-open-summary]");
+  const reviewCorrection = document.querySelector("[data-review-correction]");
   const closeSummaryBtn = document.querySelector("[data-close-summary]");
   const summaryPanel = document.getElementById("diagnostic-summary");
   const summaryToast = document.querySelector("[data-summary-toast]");
@@ -154,6 +155,8 @@
     examSubmitted: false,
     examPriorSubmitted: false,
     examPriorTimerPaused: false,
+    examPriorTimerSeconds: null,
+    examPriorOvertimeContinued: false,
     overtimeContinued: false,
     solutionsPrinted: false,
     examInterrupted: false,
@@ -229,6 +232,8 @@
     };
   }
 
+  let historyUnknown = false;
+  let pinnedFilterQid = "";
   function restoreState() {
     const raw = readStorage(storageKey);
     if (!raw) return;
@@ -236,6 +241,7 @@
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object") {
         if (quizVersion && parsed.quizVersion && parsed.quizVersion !== quizVersion) return;
+        historyUnknown = parsed.historyUnknown === true;
         if (parsed.questions && typeof parsed.questions === "object") {
           Object.keys(parsed.questions).forEach(qid => {
             state.questions[qid] = normalizeQState(parsed.questions[qid]);
@@ -246,6 +252,10 @@
         if (typeof parsed.examSubmitted === "boolean") state.examSubmitted = parsed.examSubmitted;
         if (typeof parsed.examPriorSubmitted === "boolean") state.examPriorSubmitted = parsed.examPriorSubmitted;
         if (typeof parsed.examPriorTimerPaused === "boolean") state.examPriorTimerPaused = parsed.examPriorTimerPaused;
+        if (typeof parsed.examPriorTimerSeconds === "number" && Number.isFinite(parsed.examPriorTimerSeconds)) {
+          state.examPriorTimerSeconds = Math.max(0, Math.min(initialTimerSeconds || parsed.examPriorTimerSeconds, Math.floor(parsed.examPriorTimerSeconds)));
+        }
+        if (typeof parsed.examPriorOvertimeContinued === "boolean") state.examPriorOvertimeContinued = parsed.examPriorOvertimeContinued;
         if (typeof parsed.overtimeContinued === "boolean") state.overtimeContinued = parsed.overtimeContinued;
         if (typeof parsed.solutionsPrinted === "boolean") state.solutionsPrinted = parsed.solutionsPrinted;
         if (typeof parsed.examInterrupted === "boolean") state.examInterrupted = parsed.examInterrupted;
@@ -275,11 +285,13 @@
 
   function saveState() {
     writeStorage(storageKey, JSON.stringify({
-      quizVersion,
+      quizVersion, historyUnknown,
       mode: state.mode,
       examSubmitted: state.examSubmitted,
       examPriorSubmitted: state.examPriorSubmitted,
       examPriorTimerPaused: state.examPriorTimerPaused,
+      examPriorTimerSeconds: state.examPriorTimerSeconds,
+      examPriorOvertimeContinued: state.examPriorOvertimeContinued,
       overtimeContinued: state.overtimeContinued,
       solutionsPrinted: state.solutionsPrinted,
       examInterrupted: state.examInterrupted,
@@ -295,6 +307,10 @@
       flashcards: state.flashcards,
     }));
   }
+
+  const { prepareRetry, resetCardPreservingExposure } = createQuizRetry({
+    state, qState, normalizeQState, collectMisconceptions,
+  });
 
   function qState(qid) {
     if (!state.questions[qid]) state.questions[qid] = defaultQState();
@@ -393,7 +409,7 @@
         return { bucket: "self_eval_correct", isPriorPractice: false, isRepro: false, isSelfEval: true, revealed };
       }
       if (qs.grading === "auto") {
-        if (exposedOrInterrupted) {
+        if (exposedOrInterrupted || historyUnknown) {
           return { bucket: "assisted_or_partial", isPriorPractice: false, isRepro: false, isSelfEval: false, revealed };
         }
         return { bucket: "first_independent_auto", isPriorPractice: false, isRepro: false, isSelfEval: false, revealed };
@@ -421,7 +437,8 @@
       if (!byTopic.has(topic)) {
         byTopic.set(topic, {
           total: 0,
-          effectiveTotal: 0,
+          attempted: 0,
+          pending: 0,
           firstAuto: 0,
           selfOk: 0,
           reproOk: 0,
@@ -437,7 +454,8 @@
         counts.priorPractice += 1;
         tStat.priorPractice += 1;
       } else {
-        tStat.effectiveTotal += 1;
+        if (ev.bucket === "unattempted") tStat.pending += 1;
+        else tStat.attempted += 1;
         if (ev.bucket === "first_independent_auto") {
           counts.firstAuto += 1;
           tStat.firstAuto += 1;
@@ -462,7 +480,7 @@
 
       if (ev.revealed && !ev.isPriorPractice && (card.dataset.type === "single_choice" || card.dataset.type === "multi_select")) {
         collectMisconceptions(card, qs).forEach(msg => {
-          misconceptions.push(`第 ${idx + 1} 题（${topic}）：${msg}`);
+          misconceptions.push(`第 ${card.dataset.index || (idx + 1)} 题（${topic}）：${msg}`);
         });
       }
     });
@@ -549,7 +567,7 @@
       if (prelocked) {
         prelockedNote.textContent = isExamLocked()
           ? "本题为先前练习模式已锁定记录，未计入本轮模考独立答对统计。"
-          : "本题此前已在练习模式展开解析，已锁定不计入本次模考独立尝试；如需整卷重考可点击顶部「清空进度」。";
+          : "本题此前已在练习模式展开解析，已锁定不计入本次模考独立尝试；如需整卷重考可点击顶部「重新做题」。";
       }
     }
 
@@ -620,7 +638,10 @@
       });
 
       const extraBar = card.querySelector("[data-extra-rationales]");
-      if (extraBar) extraBar.hidden = !revealed || options.length <= 2;
+      if (extraBar) {
+        const hasHiddenRationale = options.some(opt => !(chosen.has(opt.dataset.optId) || opt.dataset.correct === "true"));
+        extraBar.hidden = !revealed || !hasHiddenRationale;
+      }
 
       const explain = card.querySelector("[data-q-explain]");
       const verdict = card.querySelector("[data-q-verdict]");
@@ -641,6 +662,9 @@
                 verdict.textContent = qs.exposedViaPrint
                   ? "重练答对（记为已见解析后再现；此前亦触发过解析打印）"
                   : "重练答对（记为已见解析后再现）";
+                verdict.dataset.tone = "info";
+              } else if (historyUnknown) {
+                verdict.textContent = "本次答对，清除记录前的接触情况未知";
                 verdict.dataset.tone = "info";
               } else if (qs.exposedViaPrint) {
                 verdict.textContent = "答对（可能已接触解析打印预览，不计为首次独立答对）";
@@ -765,7 +789,10 @@
     return activeScopeCards().filter(card => {
       const qs = qState(card.dataset.qid);
       if (state.topic !== "all" && card.dataset.topic !== state.topic) return false;
-      if (state.status === "unanswered") return !qs.attempted;
+      if (state.status === "unanswered") {
+        if (isExamActive()) return !qs.attempted || card.dataset.qid === pinnedFilterQid;
+        return !qs.submitted;
+      }
       if (state.status === "flagged") {
         const revealed = isCardRevealed(qs);
         return qs.flagged || qs.uncertain || (revealed && (qs.outcome === "incorrect" || qs.outcome === "partial" || qs.outcome === "not_attempted"));
@@ -790,7 +817,7 @@
     }
     if (state.mode === "exam" && state.examInterrupted) {
       const pausedHint = (initialTimerSeconds > 0 && timerSeconds > 0 && timerSeconds < initialTimerSeconds && !timerHandle && !state.examSubmitted)
-        ? `计时已暂停在 ${timerDisplay?.textContent || ""}，点击上方计时器可恢复，或点「清空进度」重新开始连续限时模考`
+        ? `计时已暂停在 ${timerDisplay?.textContent || ""}，点击上方计时器可恢复，或点「重新做题」重新开始连续限时模考`
         : "本次交卷将标明曾切出中断，不计为连续限时独立成绩";
       extraNotices.push(`本轮模考曾切回练习模式中断（${pausedHint}）`);
     }
@@ -943,6 +970,9 @@
     if (examSubmitBtn) {
       examSubmitBtn.hidden = !isExamActive();
     }
+    if (timerToggle) {
+      timerToggle.disabled = isExamLocked();
+    }
     if (openSummaryBtn) {
       openSummaryBtn.textContent = examActive ? "查看答题进度" : "查看诊断报告";
     }
@@ -973,18 +1003,25 @@
     const summaryCols = document.querySelector("[data-summary-cols]");
     const examLockNotice = document.querySelector("[data-summary-exam-lock-notice]");
     const retryMissedBtn = document.querySelector("[data-retry-missed]");
+    const retryAllBtn = document.querySelector("[data-retry-all]");
     const copyFeedbackBtn = document.querySelector("[data-copy-feedback]");
     const fbBox = document.querySelector("[data-feedback-export]");
     const fbArea = document.querySelector("[data-feedback-textarea]");
     if (!statGrid || !topicBox || !miscBox) return;
 
     const scopeCards = activeScopeCards();
+    if (reviewCorrection) {
+      reviewCorrection.hidden = true;
+      reviewCorrection.dataset.targetId = "";
+      reviewCorrection.textContent = "回看原题";
+    }
     if (isExamActive()) {
       if (summaryTitle) summaryTitle.textContent = "模考答题进度";
       if (summaryNote) summaryNote.textContent = "模考尚未交卷：当前仅显示答题进度；按主题分布、误区诊断与逐题反馈摘要将在交卷并锁定后开放。";
       if (summaryCols) summaryCols.hidden = true;
       if (examLockNotice) examLockNotice.hidden = false;
       if (retryMissedBtn) retryMissedBtn.hidden = true;
+      if (retryAllBtn) retryAllBtn.hidden = true;
       if (copyFeedbackBtn) copyFeedbackBtn.hidden = true;
       if (fbBox) fbBox.hidden = true;
       if (fbArea) fbArea.value = "";
@@ -1031,26 +1068,48 @@
     }
 
     if (summaryTitle) summaryTitle.textContent = "本次测验诊断报告";
-    if (summaryNote) summaryNote.textContent = "本页结果按独立完成、使用提示、需订正与未作答分别统计，仅作本地自我检验，不直接等同于课程长期掌握。";
     if (summaryCols) summaryCols.hidden = false;
     if (examLockNotice) examLockNotice.hidden = true;
     if (retryMissedBtn) retryMissedBtn.hidden = false;
+    if (retryAllBtn) retryAllBtn.hidden = false;
     if (copyFeedbackBtn) copyFeedbackBtn.hidden = false;
     if (fbBox && !fbBox.hidden && fbArea) {
       fbArea.value = buildFeedbackMarkdown();
     }
 
     const { counts, byTopic, misconceptions } = summarizeEvidence(scopeCards);
+    if (summaryNote) {
+      const correction = scopeCards.find(card => classifyQuestionEvidence(qState(card.dataset.qid)).bucket === "incorrect");
+      let next;
+      if (correction) {
+        if (reviewCorrection) {
+          reviewCorrection.dataset.targetId = correction.dataset.qid;
+          reviewCorrection.textContent = `回看第 ${correction.dataset.index} 题和解析`;
+          reviewCorrection.hidden = false;
+        }
+        next = `先看第 ${correction.dataset.index} 题，对照解析找出第一处不同的判断，再试着自己修正这一步。`;
+      } else if (counts.assisted || counts.selfOk || counts.reproOk) {
+        next = "挑一道用过提示、重做或还拿不准的题，合上解析说说关键条件。下次换一道新题检验。";
+        if (counts.selfOk && !counts.assisted && !counts.reproOk) next = "把自评正确的简答和评分要点对照，核对关键依据是否写清。";
+      } else if (counts.unattempted) {
+        next = "未作答的题先留空，不计入已作答题数。可以从一道没做过的题继续。";
+      } else if (counts.firstAuto) {
+        next = "本次已独立答对。下次可以换个条件或换种表示，再试着判断原方法是否适用。";
+      } else {
+        next = "这些题此前已在练习中看过解析。本轮没有新的独立作答记录。";
+      }
+      summaryNote.textContent = next;
+    }
     const hasShortAnswer = scopeCards.some(c => c.dataset.type === "short_answer");
     const hasAnyRetry = scopeCards.some(c => Boolean(qState(c.dataset.qid).firstAttempt))
       || state.retryQueue.length > 0 || counts.reproOk > 0;
 
     const statItems = [
       { kind: "first_independent_auto", label: "本轮首次独立答对", value: counts.firstAuto, tone: "ok" },
-      { kind: "assisted_or_partial", label: "提示后对 / 不稳 / 部分 / 待自评", value: counts.assisted, tone: "warn" },
+      { kind: "assisted_or_partial", label: "用过帮助或待核对", value: counts.assisted, tone: "warn" },
     ];
     if (hasShortAnswer || counts.selfOk > 0) {
-      statItems.push({ kind: "self_eval_correct", label: "学生自评正确（待核对）", value: counts.selfOk, tone: "info" });
+      statItems.push({ kind: "self_eval_correct", label: "自评正确，待核对", value: counts.selfOk, tone: "info" });
     }
     if (hasAnyRetry) {
       statItems.push({ kind: "reproduction_correct", label: "看解析后重练答对", value: counts.reproOk, tone: "info" });
@@ -1088,7 +1147,8 @@
         const name = document.createElement("span");
         name.textContent = topic;
         const count = document.createElement("strong");
-        const parts = [`${st.firstAuto}/${st.effectiveTotal} 首次独立对`];
+        const parts = st.attempted ? [`${st.firstAuto}/${st.attempted} 首次独立对`] : [];
+        if (st.pending) parts.push(`${st.pending} 未作答或未提交`);
         if (st.selfOk > 0) parts.push(`${st.selfOk} 自评对`);
         if (st.reproOk > 0) parts.push(`${st.reproOk} 重练对`);
         if (st.priorPractice > 0) parts.push(`${st.priorPractice} 先前练习锁定`);
@@ -1101,7 +1161,7 @@
     if (!misconceptions.length) {
       const empty = document.createElement("p");
       empty.className = "muted";
-      empty.textContent = "本次尚未触发预设的典型误解标签。";
+      empty.textContent = "暂时没有可从所选选项判断的易错点。";
       miscBox.appendChild(empty);
     } else {
       misconceptions.forEach(msg => {
@@ -1134,7 +1194,8 @@
       lines.push(`当前范围：错题重练子集（共 ${scopeCards.length} / ${cards.length} 题；退出重练可导出全卷）`);
     }
     lines.push(summaryLine);
-    if (state.solutionsPrinted) {
+    const scopePrintExposed = state.solutionsPrinted || scopeCards.some(c => Boolean(qState(c.dataset.qid).exposedViaPrint));
+    if (scopePrintExposed) {
       lines.push("解析接触记录：已触发打印解析版（可能已接触解析，打印时未完成题目不计为本轮首次独立答对）");
     }
     const scopeInterrupted = state.examInterrupted || scopeCards.some(c => Boolean(qState(c.dataset.qid).examInterrupted));
@@ -1181,6 +1242,7 @@
       const grading = revealed ? qs.grading : "none";
       const extra = [];
 
+      if (historyUnknown) extra.push("history_unknown=true");
       if (qs.flagged) extra.push("标星");
       if (qs.uncertain) extra.push("confidence=uncertain");
       if (qs.exposedViaPrint) extra.push("solution_exposed=print_possible");
@@ -1199,7 +1261,7 @@
       if (card.dataset.type === "short_answer") {
         const totalKp = card.querySelectorAll("[data-kp-check]").length;
         if (totalKp > 0 && revealed) {
-          extra.push(`key_points=${qs.checkedKeyPoints.length}/${totalKp}`);
+          extra.unshift(`key_points=${qs.checkedKeyPoints.length}/${totalKp}`);
         }
         if (qs.draft.trim()) {
           extra.push(`草稿摘要：${qs.draft.trim().slice(0, 80)}`);
@@ -1241,10 +1303,16 @@
     const promptText = studentText(card.querySelector(".q-prompt")).replace(/\s+/g, " ");
     const misc = collectMisconceptions(card, qs);
     const parts = [
-      `$course-study 我在做「${title}」第 ${card.dataset.index} 题（${qid}，主题：${topic}，来源：${source}）时还不够清晰：`,
+      `请用 course-study 帮我解惑。我在做「${title}」第 ${card.dataset.index} 题（${qid}，主题：${topic}，来源：${source}）时还不够清晰：`,
       `题干要点：${promptText}`,
     ];
-    if (misc.length) parts.push(`我选错了干扰项，触发误区：${misc.join("；")}。`);
+    const selected = [...card.querySelectorAll(".opt-item")]
+      .filter(opt => qs.selected.includes(opt.dataset.optId))
+      .map(opt => studentText(opt.querySelector(".opt-label")).replace(/\s+/g, " ").trim());
+    if (selected.length) parts.push("我选了“" + selected.join("”“") + "”。");
+    if (qs.hintsShown) parts.push("我用过本题提示。");
+    if (isReproduction(qs)) parts.push("这是看过解析后的重做。");
+    if (misc.length) parts.push(`请帮我核对是否涉及这些问题：${misc.join("；")}。`);
     else if (qs.draft.trim()) parts.push(`我的简答草稿是：${qs.draft.trim()}。`);
     parts.push("请结合课程原讲义帮我定位关键前提或思路卡点，不要只报最终答案。");
     return parts.join("\n");
@@ -1256,7 +1324,7 @@
     const topic = card.dataset.topic || "";
     const front = studentText(card.querySelector(".fc-front")).replace(/\s+/g, " ");
     return [
-      `$course-study 我在复习「${title}」闪卡 ${fid}（主题：${topic}）时有些卡住：`,
+      `请用 course-study 帮我解惑。我在复习「${title}」闪卡 ${fid}（主题：${topic}）时有些卡住：`,
       `卡面问题：${front}`,
       "请用直觉和课程里的具体例子帮我重新串一遍它的条件与用途。",
     ].join("\n");
@@ -1304,6 +1372,11 @@
   }
 
   function finalizeExamSubmit() {
+    pinnedFilterQid = "";
+    const wasTimerRunning = Boolean(timerHandle);
+    if (initialTimerSeconds > 0 && timerSeconds > 0 && timerSeconds < initialTimerSeconds && !wasTimerRunning && !state.examInterrupted) {
+      state.examTimerPaused = true;
+    }
     if (timerHandle) {
       window.clearInterval(timerHandle);
       timerHandle = 0;
@@ -1385,6 +1458,7 @@
   modeButtons.forEach(btn => btn.addEventListener("click", () => {
     const prevMode = state.mode;
     const nextMode = btn.dataset.modeChoice;
+    pinnedFilterQid = "";
     if (prevMode === "exam" && nextMode === "practice" && !state.examSubmitted) {
       const hadTimerProgress = initialTimerSeconds > 0 && timerSeconds < initialTimerSeconds;
       const hadExamWork = cards.some(card => {
@@ -1393,8 +1467,21 @@
       });
       if (hadTimerProgress || hadExamWork || timerHandle) {
         state.examInterrupted = true;
+      } else {
+        state.practiceTopicsViewed = true;
       }
       stopTimer();
+    }
+    if (prevMode === "practice" && nextMode === "exam" && !state.examSubmitted && !state.examInterrupted) {
+      const hadExamWork = cards.some(card => {
+        const qs = qState(card.dataset.qid);
+        return qs.answeredInMode === "exam" && (qs.attempted || Boolean(qs.draft.trim()));
+      });
+      if (!hadExamWork && initialTimerSeconds > 0 && (timerHandle || timerSeconds < initialTimerSeconds)) {
+        stopTimer();
+        timerSeconds = initialTimerSeconds;
+        updateTimerDisplay();
+      }
     }
     state.mode = nextMode;
     body.dataset.mode = state.mode;
@@ -1432,12 +1519,18 @@
       state.topic = "all";
       return;
     }
+    pinnedFilterQid = "";
     state.topic = topicFilter.value;
+    if (state.topic !== "all" && !state.practiceTopicsViewed) {
+      state.practiceTopicsViewed = true;
+      saveState();
+    }
     closeSummary();
     updateRailAndVisibility();
   });
 
   statusButtons.forEach(btn => btn.addEventListener("click", () => {
+    pinnedFilterQid = "";
     state.status = btn.dataset.statusFilter;
     statusButtons.forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
     closeSummary();
@@ -1445,6 +1538,7 @@
   }));
 
   clearFiltersBtn?.addEventListener("click", () => {
+    pinnedFilterQid = "";
     state.topic = "all";
     state.status = "all";
     if (topicFilter) topicFilter.value = "all";
@@ -1453,6 +1547,7 @@
   });
 
   exitRetryBtn?.addEventListener("click", () => {
+    pinnedFilterQid = "";
     Object.entries(state.retryOriginals).forEach(([id, original]) => {
       if (!qState(id).solutionViewed) state.questions[id] = original;
     });
@@ -1465,9 +1560,16 @@
       stopTimer();
       state.examSubmitted = true;
       if (state.examPriorTimerPaused) state.examTimerPaused = true;
+      if (typeof state.examPriorTimerSeconds === "number" && initialTimerSeconds > 0) {
+        timerSeconds = state.examPriorTimerSeconds;
+        updateTimerDisplay();
+      }
+      if (state.examPriorOvertimeContinued) state.overtimeContinued = true;
     }
     state.examPriorSubmitted = false;
     state.examPriorTimerPaused = false;
+    state.examPriorTimerSeconds = null;
+    state.examPriorOvertimeContinued = false;
     clearTransientPanels();
     state.topic = "all";
     state.status = "all";
@@ -1481,6 +1583,7 @@
   navGrid?.addEventListener("click", event => {
     const pill = event.target.closest("[data-nav-qid]");
     if (!pill) return;
+    pinnedFilterQid = "";
     state.currentId = pill.dataset.navQid;
     closeSummary();
     if (state.layout === "all") {
@@ -1492,6 +1595,7 @@
     const visible = visibleQuestionCards();
     const idx = visible.findIndex(c => c.dataset.qid === state.currentId);
     if (idx > 0) {
+      pinnedFilterQid = "";
       state.currentId = visible[idx - 1].dataset.qid;
       updateRailAndVisibility();
     }
@@ -1501,6 +1605,7 @@
     const visible = visibleQuestionCards();
     const idx = visible.findIndex(c => c.dataset.qid === state.currentId);
     if (idx >= 0 && idx < visible.length - 1) {
+      pinnedFilterQid = "";
       state.currentId = visible[idx + 1].dataset.qid;
       updateRailAndVisibility();
     } else if (isExamActive()) {
@@ -1547,6 +1652,16 @@
 
   openSummaryBtn?.addEventListener("click", openSummary);
   closeSummaryBtn?.addEventListener("click", closeSummary);
+  reviewCorrection?.addEventListener("click", () => {
+    if (isExamActive() || summaryPanel?.hidden) return;
+    const card = activeScopeCards().find(c => c.dataset.qid === reviewCorrection.dataset.targetId);
+    if (!card || classifyQuestionEvidence(qState(card.dataset.qid)).bucket !== "incorrect") return;
+    if (!visibleQuestionCards().includes(card)) clearFiltersBtn?.click();
+    state.currentId = card.dataset.qid;
+    closeSummary();
+    card.focus({ preventScroll: true });
+    card.scrollIntoView({ block: "start", behavior: "auto" });
+  });
   document.querySelector("[data-summary-go-submit]")?.addEventListener("click", () => {
     closeSummary();
     examSubmitBtn?.click();
@@ -1626,6 +1741,7 @@
             qs.grading = "auto";
             qs.outcome = evaluateChoiceOutcome(card, qs);
           } else if (isExamActive()) {
+            if (state.status === "unanswered") pinnedFilterQid = qid;
             markOvertimeIfNeeded();
             qs.answeredInMode = "exam";
           }
@@ -1635,6 +1751,7 @@
           qs.selected = [...set];
           qs.attempted = qs.selected.length > 0;
           if (isExamActive()) {
+            if (state.status === "unanswered") pinnedFilterQid = qid;
             markOvertimeIfNeeded();
             qs.submitted = qs.attempted;
             qs.answeredInMode = qs.attempted ? "exam" : "";
@@ -1671,6 +1788,7 @@
       qs.draft = saInput.value;
       qs.attempted = Boolean(qs.draft.trim());
       if (isExamActive()) {
+        if (state.status === "unanswered") pinnedFilterQid = qid;
         markOvertimeIfNeeded();
         qs.submitted = qs.attempted;
         qs.answeredInMode = qs.attempted ? "exam" : "";
@@ -1771,6 +1889,8 @@
     if (state.mode === "exam" && state.examSubmitted) {
       state.examPriorSubmitted = true;
       state.examPriorTimerPaused = Boolean(state.examTimerPaused);
+      state.examPriorTimerSeconds = timerSeconds;
+      state.examPriorOvertimeContinued = Boolean(state.overtimeContinued);
     }
     state.retryQueue = targets;
     state.examSubmitted = false;
@@ -1790,46 +1910,6 @@
     closeSummary();
     renderAllQuestions();
   });
-
-  function prepareRetry(card, qs) {
-    const hadHistory = Boolean(qs.firstAttempt || qs.solutionViewed);
-    if (!qs.firstAttempt && qs.solutionViewed) {
-      qs.firstAttempt = {
-        attempted: qs.attempted,
-        hintsShown: qs.hintsShown,
-        solutionViewed: qs.solutionViewed,
-        exposedViaPrint: Boolean(qs.exposedViaPrint),
-        examInterrupted: Boolean(qs.examInterrupted),
-        timerPaused: Boolean(qs.timerPaused),
-        topicsExposed: Boolean(qs.topicsExposed),
-        flashcardsViewed: Boolean(qs.flashcardsViewed),
-        notesOpened: Boolean(qs.notesOpened),
-        practiceStarted: Boolean(qs.practiceStarted),
-        grading: qs.grading,
-        outcome: qs.outcome || "ungraded",
-        uncertain: Boolean(qs.uncertain),
-        selected: [...qs.selected],
-        misconceptions: card ? collectMisconceptions(card, qs) : [],
-      };
-    }
-    if (hadHistory) {
-      qs.retryCount += 1;
-    }
-    if (!qs.solutionViewed && (qs.selected.length || qs.draft.trim())) qs.practiceStarted = true;
-    qs.answeredInMode = "";
-    qs.selected = [];
-    qs.submitted = false;
-    qs.attempted = false;
-    qs.uncertain = false;
-    if (qs.solutionViewed) qs.hintsShown = 0;
-    qs.draft = "";
-    qs.solutionViewed = false;
-    qs.grading = "none";
-    qs.selfEval = "";
-    qs.outcome = "";
-    qs.checkedKeyPoints = [];
-    qs.timerPaused = false;
-  }
 
   function stopTimer() {
     if (timerHandle) {
@@ -1857,25 +1937,18 @@
   }
 
   document.querySelector("[data-retry-all]")?.addEventListener("click", () => {
+    if (isExamActive()) return;
+    pinnedFilterQid = "";
     stopTimer();
     clearTransientPanels();
-    cards.forEach(card => {
-      const qid = card.dataset.qid;
-      const qs = qState(qid);
-      prepareRetry(card, qs);
-      qs.flagged = false;
-      qs.examInterrupted = false;
-      qs.timerPaused = false;
-      qs.topicsExposed = false;
-      qs.flashcardsViewed = false;
-      qs.notesOpened = false;
-      if (state.solutionsPrinted) qs.exposedViaPrint = true;
-    });
+    cards.forEach(resetCardPreservingExposure);
     state.retryQueue = [];
     state.retryOriginals = {};
     state.examSubmitted = false;
     state.examPriorSubmitted = false;
     state.examPriorTimerPaused = false;
+    state.examPriorTimerSeconds = null;
+    state.examPriorOvertimeContinued = false;
     state.overtimeContinued = false;
     state.examInterrupted = false;
     state.examTimerPaused = false;
@@ -1929,6 +2002,7 @@
     }
   }
   timerToggle?.addEventListener("click", () => {
+    if (isExamLocked()) return;
     if (timerHandle) {
       if (isExamActive()) state.examTimerPaused = true;
       stopTimer();
@@ -2092,17 +2166,26 @@
     if (state.fcIndex < visible.length - 1) { state.fcIndex += 1; renderFlashcards(); }
   });
 
-  resetBtn?.addEventListener("click", () => {
+  function restartQuiz(erase) {
+    pinnedFilterQid = "";
     stopTimer();
     clearTransientPanels();
-    removeStorage(storageKey);
-    state.questions = {};
+    if (erase) {
+      removeStorage(storageKey);
+      historyUnknown = true;
+      state.questions = {};
+    } else {
+      // A new worksheet keeps exposure evidence, including page-level aids and any pending retry's original attempt.
+      cards.forEach(resetCardPreservingExposure);
+    }
     state.flashcards = {};
     state.retryQueue = [];
     state.retryOriginals = {};
     state.examSubmitted = false;
     state.examPriorSubmitted = false;
     state.examPriorTimerPaused = false;
+    state.examPriorTimerSeconds = null;
+    state.examPriorOvertimeContinued = false;
     state.overtimeContinued = false;
     state.solutionsPrinted = false;
     state.examInterrupted = false;
@@ -2133,6 +2216,12 @@
     closeSummary();
     renderAllQuestions();
     renderFlashcards();
+    saveState();
+  }
+
+  resetBtn?.addEventListener("click", () => restartQuiz(false));
+  document.getElementById("erase-progress")?.addEventListener("click", () => {
+    if (window.confirm("清除这份测验在本机的全部答案、草稿和闪卡记录？此操作无法撤销。只想重练请选「重新做题」。")) restartQuiz(true);
   });
 
   // Keyboard shortcuts

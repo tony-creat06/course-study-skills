@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Inventory, archive and navigate a material-backed course. No semantic classification."""
 import argparse
-import base64
 import copy
-from datetime import date
+from datetime import date, timedelta
 import hashlib
-from html import escape
 from html.parser import HTMLParser
 import json
 import os
@@ -18,6 +16,8 @@ import uuid
 import course_records as records
 import course_moves
 import math_text
+from course_navigation import _clean_resume_line, _format_md_row, _render_navigation
+from exam_dates import _FORMAL_EXAM_FIELD_RE, _detect_exam_kind, extract_exam_dates
 
 MOVE_PENDING = course_moves.MOVE_PENDING
 
@@ -51,6 +51,56 @@ def beneath(path, root):
     return path == root or root in path.parents
 
 
+def output_tree(path, root):
+    """Keep all attempts, including sibling courses and old archives, out of intake."""
+    base = records.round_base(root)
+    if beneath(path, base):
+        return True
+    for parent in (path, *path.parents):
+        if beneath(base, parent):
+            break
+        if (parent != path or not path.is_file()) and (
+                parent.name == records.ROUND_FOLDER or parent.name.startswith('学习产出')):
+            return True
+        if ((parent / records.ROUND_POINTER).is_file() or (parent / '.course-delivery').is_dir()
+                or (parent / 'materials.json').is_file() and (parent / 'current.md').is_file()):
+            return True
+    return False
+
+
+def round_label(info):
+    scope = ('重学 ' + info['chapter']) if info.get('chapter') else '全新学习'
+    return ' · '.join(['第' + str(info['number']) + '轮', scope, info['edition'], info['mode'],
+                       info['pace'], '旧进度已隔离'])
+
+
+def effective_round(info, text):
+    if not info:
+        return info
+    active = dict(info)
+    section = re.search(r'^## 当前生效讲法约束\s*$([\s\S]*?)(?=^## |\Z)', active_checkpoint(text or ''), re.M)
+    if section:
+        for line in section[1].splitlines():
+            if not re.match(r'^\s*[-*+] ', line):
+                continue
+            for key, pattern in (('mode', '系统精讲|连续授课|苏格拉底式教学|专项突破|考前冲刺|真题驱动|自由答疑'),
+                                 ('pace', '零基础细步|标准大学步幅|考前速览')):
+                match = re.search(r'(?:本轮讲法|当前模式|当前步幅|教学模式|步幅)[：:]\s*(?:[^，,。]*[，,]\s*)?(' + pattern + r')', line)
+                if match:
+                    active[key] = match[1]
+    return active
+
+
+def round_notice(root, notice, checkpoint=None):
+    marker = plain_path(root / '本轮.json')
+    if not marker.is_file():
+        return notice
+    cp = plain_path(root / 'current.md')
+    if checkpoint is None and cp.is_file():
+        checkpoint = cp.read_text(encoding='utf-8')
+    return round_label(effective_round(json.loads(marker.read_text(encoding='utf-8')), checkpoint)) + '。' + notice
+
+
 def ensure_visible_dir(value, label='course-home'):
     path = plain_path(value)
     if any(part.startswith('.') for part in path.parts if part not in ('.', '..')):
@@ -73,6 +123,24 @@ def resolve_record_root(value):
         records.check_visible_root(resolved)
         return resolved
     return plain_path(path)
+
+
+def resolve_snapshot_root(value):
+    """For status and evidence only, accept the course home or its default record root."""
+    root = resolve_record_root(value)
+    def recognized(path):
+        return records.is_existing_course_root(path) or any(
+            (path / name).exists() or (path / name).is_symlink()
+            for name in (records.ROUND_POINTER, records.ROUND_FOLDER, records.PENDING, MOVE_PENDING))
+    if recognized(root):
+        return root
+    default = root / '学习产出'
+    if default.is_symlink():
+        raise ValueError('Confirm the exact record root for a symlinked 学习产出 directory')
+    if default.is_dir() and recognized(default):
+        records.check_visible_root(default)
+        return default
+    return root
 
 
 def recover_moves(root, decision='finish'):
@@ -364,11 +432,11 @@ def scan_course(root):
                 continue
             for directory, dirs, names in os.walk(source, followlinks=False):
                 base = Path(directory)
-                if beneath(base, root):
+                if output_tree(base, root):
                     dirs[:] = []
                     continue
                 for name in list(dirs):
-                    if name.startswith('.') or (base / name).is_symlink() or beneath(base / name, root):
+                    if name.startswith('.') or (base / name).is_symlink() or output_tree(base / name, root):
                         dirs.remove(name)
                         if (base / name).is_symlink():
                             warnings.append({'path': str(base / name), 'reason': 'symlink skipped'})
@@ -376,6 +444,8 @@ def scan_course(root):
                     if name.startswith('.') or name in {'课程入口.html', 'AGENTS.md', 'PROJECT.md'}:
                         continue
                     path = base / name
+                    if str(path) in files:
+                        continue
                     if path.is_symlink():
                         warnings.append({'path': str(path), 'reason': 'symlink skipped'})
                         continue
@@ -480,7 +550,7 @@ def _plan_import_entry(root, data, item, mode, planned_targets=None, dry_run=Fal
         )
     source = validate_item(item)
     managed = plain_path(data['materials_root'])
-    if beneath(source, root):
+    if output_tree(source, root):
         raise ValueError('Course records are not material sources')
     if not any(beneath(source, plain_path(p)) for p in data['source_roots']):
         raise ValueError('Source is outside the declared material roots')
@@ -498,11 +568,12 @@ def _plan_import_entry(root, data, item, mode, planned_targets=None, dry_run=Fal
         target_base.mkdir(parents=True, exist_ok=True)
     if existing and existing['sha256'] == item['sha256'] and existing['category'] == item['category']:
         target = plain_path(existing['path'])
-        if not target.exists() and (planned_targets is None or str(target) not in planned_targets):
+        if target.parent != target_base or (
+                not target.exists() and (planned_targets is None or str(target) not in planned_targets)):
             target = destination_for(target_base, source, item['sha256'], planned_targets=planned_targets)
     else:
         target = destination_for(target_base, source, item['sha256'], planned_targets=planned_targets)
-    if not beneath(target, target_base):
+    if target.parent != target_base:
         raise ValueError('Canonical material path is outside its category folder')
     existed = target.exists() or (planned_targets is not None and str(target) in planned_targets)
     if target.exists() and (not target.is_file() or sha_file(target) != item['sha256']):
@@ -625,7 +696,7 @@ def register_readonly_material(root, item, expected):
         data, version = registry(root)
         if version != expected:
             raise records.StaleVersionError('Stale material registry; re-read and merge')
-        if beneath(source, root):
+        if output_tree(source, root):
             raise ValueError('Course records are not material sources')
         if not any(beneath(source, plain_path(p)) for p in data['source_roots']):
             raise ValueError('Source is outside the declared material roots')
@@ -796,26 +867,11 @@ def _collect_output_sections(root, show_solutions=False):
                 if directory == 'exam' and path.relative_to(base).as_posix() != 'brief.md':
                     continue
                 if path.suffix in suffixes and path.is_file() and not any(x.startswith('.') for x in path.relative_to(root).parts):
-                    _, path = records.target_path(root, str(path.relative_to(root)))
-                    title = '查看分析简报' if directory == 'exam' else str(path.relative_to(base))
+                    _, path = records.target_path(root, path.relative_to(root).as_posix())
+                    title = '查看分析简报' if directory == 'exam' else path.relative_to(base).as_posix()
                     paths.append((title, relative_url(path, root), ''))
         sections.append((label, paths))
     return sections
-
-
-def _format_md_row(text, url, detail):
-    mdtext = text.replace('\\', '\\\\').replace('[', '\\[').replace(']', '\\]').replace('\n', ' ')
-    suffix = (' — ' + detail.replace('\n', ' ')) if detail else ''
-    if url:
-        return '- [' + mdtext + '](' + url + ')' + suffix + '\n'
-    return '- ' + mdtext + suffix + '\n'
-
-
-def _clean_resume_line(line):
-    cleaned = re.sub(r'^(?:[-*+]|\d+[.)])\s+', '', line.strip())
-    cleaned = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', cleaned)
-    cleaned = cleaned.replace('**', '').replace('`', '').strip()
-    return re.sub(r'\s+', ' ', cleaned)
 
 
 def _resume_link_label(rel_path):
@@ -931,8 +987,12 @@ def active_checkpoint(text):
             except ValueError:
                 continue
             headings[index] = (level, False, group)
-            if group not in newest or day > newest[group][0]:
-                newest[group] = (day, index)
+            clock = re.search(r'(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?', title)
+            sequence = re.search(r'(?:#|序号\s*|seq=)(\d+)', title, re.I)
+            stamp = tuple(map(int, clock.groups('0'))) if clock else (-1, 0, 0)
+            rank = (day, int(sequence[1]) if sequence else 0, stamp, bool(re.search(r'重学|重新开始|全新学习', title)))
+            if group not in newest or rank > newest[group][0]:
+                newest[group] = (rank, index)
     skip_level = 0
     for index in range(len(lines)):
         if index in headings:
@@ -1032,296 +1092,26 @@ def _strip_unchecked_box(raw_item):
     return s.strip()
 
 
-_FORMAL_EXAM_FIELD_RE = re.compile(
-    r'^(?:[-*+]|\d+[.)])?\s*(?:\*\*)?'
-    r'(?:'
-    r'(?:第\s*(?:[1-9]|[一二三四五六七八九])\s*[次场卷]?\s*)?'
-    r'(?:(?:期中|期末|补考|大考|课程|正式)(?:考试|考核|大考|卷)?|(?:考试|考核|测验|试卷))'
-    r'(?:\s*(?:第\s*)?(?:#?[1-9]|[一二三四五六七八九]|[ABab](?![A-Za-z]))\s*[次场卷]?)?'
-    r'(?:时间|日期)?'
-    r'|(?:midterm|final|resit|retake|course)\s*(?:exam|paper|test)?(?:\s*#?(?:[1-9]|[ABab]\b))?(?:\s*(?:date|time|schedule))?'
-    r'|(?:exam|quiz)(?:\s*#?(?:[1-9]|[ABab]\b))?(?:\s*(?:date|time|schedule))?'
-    r')'
-    r'(?:\*\*)?\s*[：:]\s*(.+)$',
-    re.IGNORECASE,
-)
-
-_TENTATIVE_ONLY_RE = re.compile(
-    r'(?:待定|暂定|待确认|待通知|未定|可能|预计|拟定|拟改|拟调整|大约|左右|'
-    r'tentative(?:ly)?|\btbd\b|unconfirmed|estimated|approx|possible|maybe)',
-    re.IGNORECASE,
-)
-
-_UNCERTAIN_OR_CANCELLED_DATE_RE = re.compile(
-    r'(?:待定|暂定|待确认|待通知|未定|可能|预计|拟定|拟改|拟调整|大约|左右|已取消|取消|作废|已改期|改期|推迟|延期|'
-    r'tentative(?:ly)?|\btbd\b|unconfirmed|estimated|approx|possible|maybe|cancel(?:l)?ed|postponed|rescheduled)',
-    re.IGNORECASE,
-)
-
-_CANCELLED_OR_RESCHEDULED_RE = re.compile(
-    r'(?:已取消|取消|作废|已改期|改期|推迟|延期|时间待定|日期待定|暂未确定|'
-    r'cancel(?:l)?ed|postponed|rescheduled|date\s+tbd|\btbd\b)',
-    re.IGNORECASE,
-)
-
-_DATE_TOKEN_PAT = r'(?:20\d{2}-\d{2}-\d{2}|20\d{2}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]|\d{1,2}\s*月\s*\d{1,2}\s*[日号])'
-
-_NEGATED_DATE_PHRASE_RE = re.compile(
-    r'(?:(?:不会再|不会|不再|并未|并没有|并未被|未曾|尚未|未被|未|没有|没|不|无|并非|绝不|确定不|确认不)\s*'
-    r'(?:被)?(?:改期至|改期到|改期为|改至|改到|改为|调整至|调整到|调整为|推迟至|推迟到|延期至|延期到|顺延至|顺延到|变更至|变更为|提前至|提前到|定在|定于|在|于|为|是)\s*'
-    + _DATE_TOKEN_PAT
-    + r'|(?:不是|并非|非|不再是|不在|不于)\s*' + _DATE_TOKEN_PAT
-    + r'|(?:will\s+not|won\'t|is\s+not|isn\'t|are\s+not|aren\'t|not|never|no\s+longer)\s+'
-    r'(?:be\s+)?(?:(?:rescheduled|moved|changed|postponed|shifted|held|scheduled)\s+(?:to|on|for)\s+|on\s+|at\s+)?'
-    + _DATE_TOKEN_PAT + r')',
-    re.IGNORECASE,
-)
-
-_NEGATED_STATUS_PHRASE_RE = re.compile(
-    r'(?:(?:不会再|不会|不再|并未|并没有|并未被|未曾|尚未|未被|未|没有|没|不|无|并非|绝不|确定不|确认不)\s*'
-    r'(?:被)?(?:已取消|取消|作废|已改期|改期|推迟|延期|顺延|调整|变动|变更)'
-    r'|(?:will\s+not|won\'t|is\s+not|isn\'t|are\s+not|aren\'t|not|never|no\s+longer)\s+'
-    r'(?:be\s+)?(?:cancel(?:l)?ed|postponed|rescheduled|delayed|moved|changed))',
-    re.IGNORECASE,
-)
-
-_ALTERNATIVE_DATES_RE = re.compile(r'(?:或|或者|还是|二选一|\bor\b|\bvs\.?\b)', re.IGNORECASE)
-_BACKUP_DATE_PHRASE_RE = re.compile(
-    r'(?:(?:备选|备用|后备|候选|替补|兜底)(?:日期|时间)?\s*(?:为|是|[：:])?\s*' + _DATE_TOKEN_PAT
-    + r'|' + _DATE_TOKEN_PAT + r'\s*[（(]\s*(?:备选|备用|候选|backup|alternate|fallback)\s*[）)]'
-    + r'|(?:backup|alternate|fallback)(?:\s+date)?\s*[:：]?\s*' + _DATE_TOKEN_PAT + r')',
-    re.IGNORECASE,
-)
-_UNRESOLVED_NEGATION_NEAR_DATE_RE = re.compile(
-    r'(?:(?:不是|并非|不会|不再|并未|没有|未|绝不|确定不|确认不|\bnot\b|\bnever\b|\bno\b)[^，,。;；\n]{0,12}'
-    + _DATE_TOKEN_PAT + r')',
-    re.IGNORECASE,
-)
-
-_RESCHEDULE_TARGET_RE = re.compile(
-    r'(?:(?:已确认|确认|正式|现已|现|已经|已)?\s*'
-    r'(?:改期至|改期到|改期为|改至|改到|改为|调整至|调整到|调整为|推迟至|推迟到|延期至|延期到|顺延至|顺延到|变更至|变更为|提前至|提前到)'
-    r'|(?:新日期|新时间)\s*[：:为是]?'
-    r'|(?:rescheduled|moved|changed|postponed|shifted)(?:\s+from\s+[^\n,;]+?)?\s+to\b'
-    r'|new\s+date\s*[:：]?)',
-    re.IGNORECASE,
-)
-
-_NON_EXAM_DEADLINE_RE = re.compile(
-    r'(?:作业|习题集|实验报告|课程论文|论文提交|项目提交|大作业|课程设计|汇报|答辩|报名|选课|退课|签到|'
-    r'homework|assignment|problem\s+set|lab\s+report|coursework|project|essay|presentation|registration|drop\s+deadline)',
-    re.IGNORECASE,
-)
-
-_NON_EXAM_EVENT_RE = re.compile(
-    r'(?:答疑|复习课|串讲|讲评|讲解|讲座|讨论|课节|辅导|说明会|动员会|'
-    r'office\s+hours?|review\s+session|prep\s+session|help\s+session|q&a|lecture|seminar|tutorial)',
-    re.IGNORECASE,
-)
-
-_ADJACENT_NON_EXAM_EVENT_RE = re.compile(
-    r'(?:(?:期中|期末|补考|大考|考前|考试|考核)(?:考试|考核)?'
-    r'(?:\s*#?(?:[1-9]|[一二三四五六七八九]|[ABab](?![A-Za-z]))\s*[次场卷]?)?\s*'
-    r'(?:答疑|复习(?:课|会|安排)?|串讲|辅导|讲评|讲解|讲座|讨论(?:课)?|说明会|动员会|报名|查分|出分|成绩(?:公布|发布)|作业|练习|模拟(?:练|题))'
-    r'|(?:midterm|final|resit|course)?\s*(?:exam)?(?:\s*#?(?:[1-9]|[ABab]\b))?\s*'
-    r'(?:q&a|qa|review\s+session|prep\s+session|office\s+hours?|help\s+session|exam\s+(?:review|prep|tutorial|seminar|lecture|registration|signup|grades?|results?)))',
-    re.IGNORECASE,
-)
-
-_ADJACENT_VALUE_EVENT_RE = re.compile(
-    r'^(?:答疑|复习(?:课|会)?|串讲|辅导|讲评|讲座|报名|查分|出分|'
-    r'q&a|qa|review\s+session|prep\s+session|office\s+hours?|tutorial|registration)',
-    re.IGNORECASE,
-)
-
-_EXAM_SUBJECT_RE = re.compile(
-    r'(?:期中|期末|补考|大考|考试|考核|midterm|final\s+exam|resit|retake|exam)',
-    re.IGNORECASE,
-)
-
-_CONDITIONAL_PROSE_RE = re.compile(r'(?:如果|假如|万一|若是|若|\bif\b)', re.IGNORECASE)
-
-_EXTRACT_DATE_RE = re.compile(
-    r'(?:\b(20\d{2})-(\d{2})-(\d{2})\b|(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号])'
-)
-
-_MONTH_DAY_ZH_RE = re.compile(r'(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]')
-_ZH_NUM_MAP = {'一': '1', '二': '2', '三': '3', '四': '4', '五': '5', '六': '6', '七': '7', '八': '8', '九': '9'}
-
-
-def _norm_exam_num(token):
-    if not token:
-        return ''
-    t = token.strip().lstrip('#').lower()
-    return _ZH_NUM_MAP.get(t, t)
-
-
-def _extract_valid_dates(text):
-    found = []
-    for m in _EXTRACT_DATE_RE.finditer(text):
-        y, mo, d = (m.group(1), m.group(2), m.group(3)) if m.group(1) else (m.group(4), m.group(5), m.group(6))
-        try:
-            dt = date(int(y), int(mo), int(d))
-        except ValueError:
-            continue
-        found.append((m.start(), m.end(), dt.isoformat(), dt))
-    return found
-
-
-def _parse_confirmed_reschedule(text):
-    """Return (old_isos, (start, end, new_iso, new_dt)) for a confirmed reschedule line, else None."""
-    if _CONDITIONAL_PROSE_RE.search(text):
-        return None
-    matches = list(_RESCHEDULE_TARGET_RE.finditer(text))
-    if not matches:
-        return None
-    m = matches[-1]
-    sep_idx = max(text.rfind(ch, 0, m.start()) for ch in (',', '，', ';', '；', '。'))
-    target_clause = text[sep_idx + 1:]
-    if _TENTATIVE_ONLY_RE.search(target_clause):
-        return None
-    before = text[:m.end()]
-    after = text[m.end():]
-    if re.search(r'(?:已取消|取消|作废|cancel(?:l)?ed)', after, re.IGNORECASE):
-        return None
-    old_dates = _extract_valid_dates(before)
-    new_dates = _extract_valid_dates(after)
-    if new_dates:
-        return [d[2] for d in old_dates], new_dates[0]
-    if old_dates:
-        md = _MONTH_DAY_ZH_RE.search(after)
-        if md:
-            anchor = old_dates[-1][3]
-            mo, day = int(md.group(1)), int(md.group(2))
-            yr = anchor.year + (1 if mo < anchor.month and (anchor.month - mo) >= 6 else 0)
-            try:
-                dt = date(yr, mo, day)
-                return [d[2] for d in old_dates], (m.end() + md.start(), m.end() + md.end(), dt.isoformat(), dt)
-            except ValueError:
-                return None
-    return None
-
-
-def _detect_exam_kind(text):
-    low = text.lower()
-    num = r'(?:#?[1-9]|[一二三四五六七八九]|[ab](?![a-z]))'
-    m = re.search(
-        r'第\s*([1-9]|[一二三四五六七八九])\s*[次场卷]?\s*期中'
-        r'|期中(?:考试|考核|大考|日期|时间|卷)?\s*(?:第\s*)?(' + num + r')(?:\s*[次场卷])?'
-        r'|\bmidterm(?:\s*(?:exam|paper|test))?\s*(' + num + r')\b',
-        low,
-    )
-    if m:
-        return 'midterm:' + _norm_exam_num(m.group(1) or m.group(2) or m.group(3))
-    if '期中' in text or re.search(r'\bmidterm\b', low):
-        return 'midterm'
-    m = re.search(
-        r'第\s*([1-9]|[一二三四五六七八九])\s*[次场卷]?\s*期末'
-        r'|期末(?:考试|考核|大考|日期|时间|卷)?\s*(?:第\s*)?(' + num + r')(?:\s*[次场卷])?'
-        r'|\bfinal(?:\s*(?:exam|paper|test))?\s*(' + num + r')\b',
-        low,
-    )
-    if m:
-        return 'final:' + _norm_exam_num(m.group(1) or m.group(2) or m.group(3))
-    if '期末' in text or re.search(r'\bfinal\b', low):
-        return 'final'
-    m = re.search(
-        r'补考\s*(?:第\s*)?(' + num + r')'
-        r'|\b(?:resit|retake|makeup)(?:\s*exam)?\s*(' + num + r')\b',
-        low,
-    )
-    if m:
-        return 'resit:' + _norm_exam_num(m.group(1) or m.group(2))
-    if '补考' in text or re.search(r'\b(?:resit|retake|makeup)\b', low):
-        return 'resit'
-    m = re.search(
-        r'第\s*([1-9]|[一二三四五六七八九])\s*[次场卷]?\s*(?:考试|考核|试卷)'
-        r'|(?:考试|考核|试卷)\s*(?:第\s*)?(' + num + r')(?:\s*[次场卷])?'
-        r'|\bexam\s*(' + num + r')\b',
-        low,
-    )
-    if m:
-        return 'exam:' + _norm_exam_num(m.group(1) or m.group(2) or m.group(3))
-    m = re.search(
-        r'第\s*([1-9]|[一二三四五六七八九])\s*[次场]?\s*测验'
-        r'|测验\s*(?:第\s*)?(' + num + r')'
-        r'|\bquiz\s*(' + num + r')\b',
-        low,
-    )
-    if m:
-        return 'quiz:' + _norm_exam_num(m.group(1) or m.group(2) or m.group(3))
-    return None
-
-
-def _drop_exam_entries_by_dates(entries, dates_to_drop):
-    if not dates_to_drop:
-        return set()
-    dropped = {k for k, v in entries.items() if v['date'] in dates_to_drop}
-    for k in dropped:
-        entries.pop(k, None)
-    return dropped
-
-
-def _drop_exam_entries_by_kind(entries, kind):
-    if not kind:
-        return set()
-    if kind == 'all':
-        dropped = set(entries)
-        entries.clear()
-        return dropped
-    if kind == 'generic':
-        to_drop = [k for k in entries if isinstance(k, tuple) and k[0] == 'generic']
-        for k in to_drop:
-            entries.pop(k, None)
-        return set(to_drop)
-    to_drop = []
-    for k in entries:
-        base = k[0] if isinstance(k, tuple) else k
-        if ':' in kind:
-            if base == kind:
-                to_drop.append(k)
-        elif base == kind or (isinstance(base, str) and base.startswith(kind + ':')):
-            to_drop.append(k)
-    for k in to_drop:
-        entries.pop(k, None)
-    return set(to_drop)
-
-
-def _drop_exam_entries_scoped(entries, kind, dates_to_drop):
-    """Drop only entries matching an explicit exam kind; fall back to date-wide drop only when untyped."""
-    if kind:
-        dropped = _drop_exam_entries_by_kind(entries, kind)
-        for iso in dates_to_drop or ():
-            if ('generic', iso) in entries:
-                entries.pop(('generic', iso), None)
-                dropped.add(('generic', iso))
-        return dropped
-    return _drop_exam_entries_by_dates(entries, dates_to_drop)
-
-
-def _set_exam_entry(entries, key, iso, dt, src_name, context, today):
-    if isinstance(key, tuple) and key[0] == 'generic':
-        # Do not duplicate a date already owned by an explicit typed exam entry.
-        if any(v['date'] == iso and not (isinstance(k, tuple) and k[0] == 'generic') for k, v in entries.items()):
-            return
-    else:
-        entries.pop(('generic', iso), None)
-    entries[key] = {
-        'date': iso,
-        'days_remaining': (dt - today).days,
-        'source': src_name,
-        'confirmed': True,
-        'context': context,
-    }
-
-
 _EMPTY_REVISIT_RE = re.compile(
     r'^(?:无|暂无|暂时无|目前无|没有|none|n/?a)(?:[（(][^）)]*[）)])?[。.!！]*$',
     re.IGNORECASE,
 )
 
 
-def _scan_revisit_items(text, revisit_items, revisit_entries):
+def _revisit_identity(item):
+    value = re.sub(r'^(?:\[[^]]*\]|✅|☑|✔|✓|~~)\s*', '', item.strip()).strip('~ ')
+    value = re.sub(r'^(?:状态|status)\s*[:=：][^|｜]*[|｜]\s*', '', value, flags=re.I)
+    value = re.sub(r'[\s（(·—,，；;|]*?(?:状态|status)\s*[:=：].*$', '', value, flags=re.I)
+    value = re.sub(r'[\s（(·—,，；;|]+(?:已完成|已回访|已通过|已解决|已关闭|已结项|已掌握|done|completed|resolved)[）)]?$', '', value, flags=re.I)
+    return re.sub(r'\s+', '', _clean_resume_line(value)).casefold().strip('。；：:')
+
+
+_REVIEW_TAG = re.compile(r'<!--\s*review:([\w.-]+)\s+(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\s*-->')
+_STANDALONE_REVIEW = re.compile(
+    r'^\[[ xX✓✔]\]\s*(?:下次课前|下次上课前|下次复习时|待回访|间隔回访|下次回访|回访日|到期\s*\d{4}-\d\d-\d\d)')
+
+
+def _scan_revisit_items(text, states):
     if not text:
         return
     in_revisit = False
@@ -1344,6 +1134,7 @@ def _scan_revisit_items(text, revisit_items, revisit_entries):
     list_re = re.compile(r'^(?:[-*+]|\d+[.)])\s+(.+)$')
     parent_indent = completed_indent = None
     pending = []
+    local_states = {}
     for raw_line in text.splitlines():
         indent = len(raw_line) - len(raw_line.lstrip(' \t'))
         line = raw_line.strip()
@@ -1380,6 +1171,11 @@ def _scan_revisit_items(text, revisit_items, revisit_entries):
             if lm:
                 candidate = lm.group(1)
         else:
+            # A tagged task or a specific review trigger is explicit even outside a review heading.
+            # Keep unrelated checklists, quoted examples and fenced samples out of the queue.
+            lm = list_re.match(line)
+            if lm and (_REVIEW_TAG.search(lm[1]) or _STANDALONE_REVIEW.match(lm[1])):
+                candidate = lm[1]
             im = inline_revisit.match(line)
             if im:
                 val = im.group(1).strip()
@@ -1397,32 +1193,94 @@ def _scan_revisit_items(text, revisit_items, revisit_entries):
             if re.match(r'^(?:原卡点|现状|换情境方向|触发时机|触发条件|当前状态|备注)', detail):
                 if parent_indent is not None and indent > parent_indent and re.match(r'^触发(?:时机|条件)[：:]', detail):
                     trigger = _strip_inline_math_for_summary(re.split('[：:]', detail, maxsplit=1)[-1].split('；')[0].strip('。 '))
-                    if trigger and trigger not in pending[-1]:
-                        pending[-1] = pending[-1].rstrip('：:') + '（' + trigger + '）'
+                    if trigger and trigger not in pending[-1]['text']:
+                        pending[-1]['text'] = pending[-1]['text'].rstrip('：:') + '（' + trigger + '）'
                 continue
         if candidate:
             parent_indent = None
-            if _is_completed_revisit_item(candidate):
-                completed_indent = indent
-                continue
+            # Optional stable ID and UTC timestamp let a later explicit re-open supersede completion.
+            meta = _REVIEW_TAG.search(candidate)
+            candidate = re.sub(r'<!--.*?-->', '', candidate).strip()
+            key = ('id:' + meta[1]) if meta else _revisit_identity(candidate)
             cleaned = _clean_resume_line(_strip_unchecked_box(candidate))
-            if cleaned and not _EMPTY_REVISIT_RE.match(cleaned):
+            if not key or not cleaned or _EMPTY_REVISIT_RE.match(cleaned):
+                continue
+            done = _is_completed_revisit_item(candidate)
+            entry = {'text': _strip_inline_math_for_summary(cleaned), 'status': 'done' if done else 'pending'}
+            if meta:
+                entry.update(id=meta[1], updated_at=meta[2])
+            pending.append(entry)
+            if key not in local_states or entry.get('updated_at', '') >= local_states[key].get('updated_at', ''):
+                local_states[key] = entry
+            if done:
+                completed_indent = indent
+            else:
                 parent_indent = indent
-                pending.append(_strip_inline_math_for_summary(cleaned))
-    for item in pending:
-        if len(revisit_items) >= 6:
-            break
-        if item and item not in revisit_items:
-            revisit_items.append(item)
-            revisit_entries.append({'text': item, 'status': 'pending'})
+    # Reconcile untagged completions already in `states` against tagged entries in later files.
+    untagged_done = {k for k, v in states.items() if not k.startswith('id:') and v['status'] == 'done'}
+    for key, entry in local_states.items():
+        if key not in states:
+            if key.startswith('id:') and entry['status'] == 'pending' and _revisit_identity(entry['text']) in untagged_done:
+                continue
+            states[key] = entry
+        elif entry.get('updated_at', '') > states[key].get('updated_at', ''):
+            states[key] = entry
+
+
+def review_priority(entry):
+    # Explicit dates and imminent triggers come first. No inferred memory probabilities.
+    text = entry['text']
+    match = re.search(r'(?:到期|截止|回访日|due)[：:\s=]*(\d{4}-\d\d-\d\d)', text, re.I)
+    due = None
+    if match:
+        try:
+            due = date.fromisoformat(match[1])
+        except ValueError:
+            pass
+    today = date.today()
+    if due is None and re.search(r'今天|今日|本节课|本次课|立即|已到期', text):
+        due = today
+    if due is not None:
+        entry['due'] = due.isoformat()
+    if due is not None and due <= today:
+        bucket = 0
+    elif re.search(r'下次课前|先修必需|明天', text) or (due is not None and due <= today + timedelta(days=7)):
+        bucket = 1
+    elif '下学期' in text:
+        bucket = 3
+    else:
+        bucket = 2
+    return (bucket, due or date.max, 0 if re.search(r'高优先|考前重点|反复出错', text) else 1)
+
+
+def apply_chapter_reviews(root, states):
+    base = records.round_base(root)
+    pointer = plain_path(base / records.ROUND_POINTER)
+    if not pointer.is_file():
+        return
+    info = json.loads(pointer.read_text(encoding='utf-8'))
+    if info['active'] != ('original' if base == root else root.name):
+        return
+    untagged_done = {k for k, v in states.items() if not k.startswith('id:') and v['status'] == 'done'}
+    for chapter, handoff in info.get('transfers', {}).items():
+        for key, item in handoff['reviews'].items():
+            current = states.get(key)
+            if current:
+                cur_ts, item_ts = current.get('updated_at', ''), item.get('updated_at', '')
+                if cur_ts > item_ts:
+                    continue
+                if current['status'] == 'done' and cur_ts >= item_ts:
+                    continue
+                # Never close a different chapter's item merely because an ID was reused.
+                if chapter not in current['text'] and current['text'] != item['text'] and key.startswith('id:'):
+                    continue
+            elif key.startswith('id:') and item['status'] == 'pending' and _revisit_identity(item['text']) in untagged_done:
+                continue
+            states[key] = item
 
 
 def extract_study_cues(root, checkpoint=None):
     """Best-effort read-only extraction of pending revisit items and confirmed YYYY-MM-DD exam dates."""
-    revisit_items = []
-    revisit_entries = []
-    exam_dates = []
-    unconfirmed_exam_dates = []
     today = date.today()
     cp_path = root / 'current.md'
     cp_text = checkpoint
@@ -1432,208 +1290,18 @@ def extract_study_cues(root, checkpoint=None):
         except (OSError, UnicodeError):
             cp_text = ''
     cp_text = active_checkpoint(cp_text)
-    _scan_revisit_items(cp_text, revisit_items, revisit_entries)
+    states = {}
+    _scan_revisit_items(cp_text, states)
     plan_md = root / 'study-plan.md'
-    if len(revisit_items) < 6 and not plan_md.is_symlink() and plan_md.is_file():
+    if not plan_md.is_symlink() and plan_md.is_file():
         try:
-            _scan_revisit_items(active_checkpoint(plan_md.read_text(encoding='utf-8')), revisit_items, revisit_entries)
+            _scan_revisit_items(active_checkpoint(plan_md.read_text(encoding='utf-8')), states)
         except (OSError, UnicodeError):
             pass
-    exam_section_heading = re.compile(
-        r'^(#{1,4})\s*(?:考试日期|考试时间|考核日期|Exam\s+Dates?)\b',
-        re.IGNORECASE,
-    )
-    any_heading = re.compile(r'^(#{1,6})\s+\S')
-    example_or_past = re.compile(
-        r'(?:例如|示例|样例|范例|举例|真题|历年|往年|往届|past\s+paper|example|e\.g\.)',
-        re.IGNORECASE,
-    )
-    # Chronological merge: course.md is the baseline archive, current.md applies latest
-    # updates on top; within each file, later lines supersede earlier lines for the same exam.
-    sources = []
-    course_md = root / 'course.md'
-    if not course_md.is_symlink() and course_md.is_file():
-        try:
-            sources.append(('course.md', course_md.read_text(encoding='utf-8')))
-        except (OSError, UnicodeError):
-            pass
-    sources.append(('current.md', cp_text or ''))
-    entries = {}
-    unconfirmed_entries = {}
-
-    def _drop_unconfirmed_for(kind_arg, dates_arg=None):
-        _drop_exam_entries_scoped(unconfirmed_entries, kind_arg, dates_arg or set())
-
-    def _add_unconfirmed(kind_arg, iso_arg, dt_arg, src_arg, ctx_arg, status_label='unconfirmed'):
-        key = (kind_arg or 'generic', iso_arg)
-        unconfirmed_entries[key] = {
-            'date': iso_arg,
-            'days_remaining': (dt_arg - today).days,
-            'source': src_arg,
-            'confirmed': False,
-            'status': status_label,
-            'context': ctx_arg,
-        }
-    for src_name, text in sources:
-        in_exam_section = False
-        exam_sec_level = 0
-        fence_char, fence_len = None, 0
-        for raw_line in text.splitlines():
-            line = raw_line.strip()
-            fm = re.match(r'^(`{3,}|~{3,})', line)
-            if fm:
-                tok = fm.group(1)
-                if fence_char is None:
-                    fence_char, fence_len = tok[0], len(tok)
-                elif tok[0] == fence_char and len(tok) >= fence_len and line.strip(tok[0]) == '':
-                    fence_char, fence_len = None, 0
-                continue
-            if fence_char is not None or not line or line.startswith('<!--') or line.startswith('>'):
-                continue
-            hm = any_heading.match(line)
-            if hm:
-                lvl = len(hm.group(1))
-                if exam_section_heading.match(line):
-                    in_exam_section, exam_sec_level = True, lvl
-                elif in_exam_section and lvl <= exam_sec_level:
-                    in_exam_section = False
-                continue
-            no_inline_code = re.sub(r'`[^`]+`', '', line)
-            if re.match(r'^(?:[-*+]|\d+[.)])\s+\[[xX]\]', line):
-                stripped_box = re.sub(r'^(?:[-*+]|\d+[.)])\s+\[[xX]\]\s*', '', no_inline_code)
-                box_field = _FORMAL_EXAM_FIELD_RE.match(stripped_box)
-                if (box_field or (in_exam_section and not _NON_EXAM_DEADLINE_RE.search(stripped_box)
-                                  and not _ADJACENT_NON_EXAM_EVENT_RE.search(stripped_box))):
-                    box_kind = _detect_exam_kind(stripped_box)
-                    _drop_exam_entries_scoped(entries, box_kind, {d[2] for d in _extract_valid_dates(stripped_box)})
-                continue
-            strike_segments = re.findall(r'~~(.*?)~~', no_inline_code)
-            no_strike = re.sub(r'~~.*?~~', '', no_inline_code)
-            if example_or_past.search(no_inline_code):
-                continue
-            field_match = _FORMAL_EXAM_FIELD_RE.match(no_strike)
-            # Ignore adjacent non-exam activities (e.g. "期末考试答疑改期", "Final exam review session").
-            if not field_match and _ADJACENT_NON_EXAM_EVENT_RE.search(no_strike):
-                continue
-            if field_match and _ADJACENT_VALUE_EVENT_RE.match(field_match.group(1).strip()):
-                continue
-            kind = _detect_exam_kind(no_inline_code)
-            had_negated_date = bool(_NEGATED_DATE_PHRASE_RE.search(no_strike))
-            stripped_neg_dates = _NEGATED_DATE_PHRASE_RE.sub('', no_strike)
-            status_text = _NEGATED_STATUS_PHRASE_RE.sub('', stripped_neg_dates)
-            if strike_segments and (field_match or in_exam_section or _EXAM_SUBJECT_RE.search(no_inline_code)):
-                struck_dates = {d[2] for seg in strike_segments for d in _extract_valid_dates(seg)}
-                _drop_exam_entries_scoped(entries, kind, struck_dates)
-                _drop_unconfirmed_for(kind, struck_dates)
-                if not _extract_valid_dates(no_strike) and kind:
-                    _drop_exam_entries_by_kind(entries, kind)
-                    _drop_exam_entries_by_kind(unconfirmed_entries, kind)
-            # 1) Confirmed same-line reschedule (e.g. "原 2029-02-20，已确认改至 2029-03-01").
-            resched = _parse_confirmed_reschedule(status_text)
-            if resched is not None:
-                old_isos, (_, _, new_iso, new_dt) = resched
-                matches_existing = any(v['date'] in old_isos for v in entries.values())
-                is_exam_resched = (
-                    (bool(field_match) or in_exam_section or bool(_EXAM_SUBJECT_RE.search(status_text)) or matches_existing)
-                    and (kind is not None or bool(field_match) or not _NON_EXAM_DEADLINE_RE.search(status_text))
-                )
-                if is_exam_resched:
-                    dropped_keys = _drop_exam_entries_scoped(entries, kind, set(old_isos))
-                    _drop_unconfirmed_for(kind, set(old_isos))
-                    if kind:
-                        target_key = kind
-                    elif len(dropped_keys) == 1 and isinstance(next(iter(dropped_keys)), str):
-                        target_key = next(iter(dropped_keys))
-                    else:
-                        target_key = ('generic', new_iso)
-                    _set_exam_entry(entries, target_key, new_iso, new_dt, src_name, _clean_resume_line(no_strike)[:100], today)
-                    continue
-            # 2) Cancellation / unconfirmed reschedule / TBD supersedes earlier entries for that exam/date.
-            line_dates = {d[2] for d in _extract_valid_dates(status_text)}
-            is_formal_status = bool(field_match or in_exam_section) and bool(_UNCERTAIN_OR_CANCELLED_DATE_RE.search(status_text))
-            is_explicit_cancel = (
-                (bool(_EXAM_SUBJECT_RE.search(status_text)) or (bool(line_dates) and not _NON_EXAM_EVENT_RE.search(status_text)))
-                and bool(_CANCELLED_OR_RESCHEDULED_RE.search(status_text))
-                and not _CONDITIONAL_PROSE_RE.search(status_text)
-                and (kind is not None or not _NON_EXAM_DEADLINE_RE.search(status_text))
-            )
-            if is_formal_status or is_explicit_cancel:
-                is_hard_cancel = bool(re.search(r'(?:已取消|取消|作废|cancel(?:l)?ed)', status_text, re.IGNORECASE))
-                if kind:
-                    _drop_exam_entries_scoped(entries, kind, line_dates)
-                    _drop_unconfirmed_for(kind, line_dates)
-                elif re.search(r'(?:本课程|课程|全部|所有)\s*(?:考试|考核)|(?:all|course)\s+exams?', status_text, re.IGNORECASE):
-                    _drop_exam_entries_by_kind(entries, 'all')
-                    _drop_exam_entries_by_kind(unconfirmed_entries, 'all')
-                elif line_dates:
-                    _drop_exam_entries_by_dates(entries, line_dates)
-                    _drop_exam_entries_by_dates(unconfirmed_entries, line_dates)
-                elif (re.search(r'(?:考试|考核|exam)', status_text, re.IGNORECASE) and is_hard_cancel):
-                    _drop_exam_entries_by_kind(entries, 'generic')
-                    _drop_exam_entries_by_kind(unconfirmed_entries, 'generic')
-                if not is_hard_cancel and (field_match or in_exam_section) and _TENTATIVE_ONLY_RE.search(status_text):
-                    ctx_u = _clean_resume_line(no_strike)[:100]
-                    for _, _, iso_u, dt_u in _extract_valid_dates(status_text):
-                        _add_unconfirmed(kind, iso_u, dt_u, src_name, ctx_u, status_label='unconfirmed')
-                continue
-            if _UNCERTAIN_OR_CANCELLED_DATE_RE.search(status_text):
-                continue
-            if not field_match and not in_exam_section:
-                continue
-            if not field_match and (_NON_EXAM_DEADLINE_RE.search(no_strike) or _NON_EXAM_EVENT_RE.search(no_strike)):
-                continue
-            status_field_match = _FORMAL_EXAM_FIELD_RE.match(status_text)
-            scan_target = status_field_match.group(1) if status_field_match else status_text
-            context = _clean_resume_line(no_strike)[:100]
-            # Extract explicit backup/alternate dates ("备选 2027-03-01") separately from primary confirmed dates.
-            backup_matches = list(_BACKUP_DATE_PHRASE_RE.finditer(scan_target))
-            backup_dates = []
-            if backup_matches:
-                for bm in backup_matches:
-                    for _, _, b_iso, b_dt in _extract_valid_dates(bm.group(0)):
-                        backup_dates.append((b_iso, b_dt))
-                scan_target = _BACKUP_DATE_PHRASE_RE.sub('', scan_target)
-            found_dates = _extract_valid_dates(scan_target)
-            # Ambiguous free text (alternative dates or unresolved negation adjacent to a date) stays unconfirmed.
-            is_ambiguous = (
-                (len(found_dates) >= 2 and bool(_ALTERNATIVE_DATES_RE.search(scan_target)))
-                or (len(found_dates) >= 2 and had_negated_date)
-                or bool(_UNRESOLVED_NEGATION_NEAR_DATE_RE.search(scan_target))
-            )
-            if is_ambiguous:
-                if kind:
-                    _drop_exam_entries_by_kind(entries, kind)
-                    _drop_exam_entries_by_kind(unconfirmed_entries, kind)
-                for _, _, iso, dt in found_dates:
-                    _add_unconfirmed(kind, iso, dt, src_name, context, status_label='unconfirmed')
-                for b_iso, b_dt in backup_dates:
-                    _add_unconfirmed(kind, b_iso, b_dt, src_name, context, status_label='backup')
-                continue
-            if found_dates:
-                _drop_exam_entries_by_kind(unconfirmed_entries, kind or 'generic')
-            for _, _, iso, dt in found_dates:
-                if kind and len(found_dates) == 1:
-                    target_key = kind
-                elif kind:
-                    target_key = (kind, iso)
-                else:
-                    target_key = ('generic', iso)
-                _set_exam_entry(entries, target_key, iso, dt, src_name, context, today)
-            for b_iso, b_dt in backup_dates:
-                _add_unconfirmed(kind, b_iso, b_dt, src_name, context, status_label='backup')
-    exam_dates = sorted(entries.values(), key=lambda item: (item['date'], item['context']))
-    confirmed_kind_dates = {
-        ((k[0] if isinstance(k, tuple) else k), v['date'])
-        for k, v in entries.items()
-    }
-    confirmed_iso_set = {e['date'] for e in exam_dates}
-    unconfirmed_exam_dates = sorted(
-        [
-            u for (uk, uiso), u in unconfirmed_entries.items()
-            if (uk, uiso) not in confirmed_kind_dates and not (uk == 'generic' and uiso in confirmed_iso_set)
-        ],
-        key=lambda item: (item['date'], item['context']),
-    )
+    apply_chapter_reviews(root, states)
+    revisit_entries = sorted((v for v in states.values() if v['status'] == 'pending'), key=review_priority)
+    revisit_items = [v['text'] for v in revisit_entries]
+    exam_dates, unconfirmed_exam_dates = extract_exam_dates(root, cp_text, today)
     return {
         'revisit_items': revisit_items,
         'revisit_entries': revisit_entries,
@@ -1805,7 +1473,7 @@ def _extract_resume_summary(root, show_solutions=False, checkpoint=None):
 
     where_text, next_text = map(readable_summary, (where_text, next_text))
     cues = extract_study_cues(root, checkpoint=checkpoint)
-    if (not where_text and not next_text and not cues['revisit_items']
+    if (not explicit_next_links and not where_text and not next_text and not cues['revisit_items']
             and not cues['exam_dates'] and not cues['unconfirmed_exam_dates']):
         return None
 
@@ -1828,11 +1496,53 @@ def _extract_resume_summary(root, show_solutions=False, checkpoint=None):
     token_re = re.compile(r'(?<![A-Za-z0-9_-])((?:L\d+-)?P\d+|Q\d+|C\d+|L\d+)(?![A-Za-z0-9_-])')
 
     broken_anchors = []
+    broken_anchor_keys = set()
+    missing_links = []
     html_id_cache = {}
 
+    def _check_broken_anchor(rel_dec, frag, label_override=''):
+        if not frag:
+            return False
+        try:
+            _, target = records.target_path(root, rel_dec)
+        except ValueError:
+            return False
+        if not (target.is_file() and not target.is_symlink() and target.suffix.lower() in {'.html', '.htm'}):
+            return False
+        cache_key = str(target)
+        if cache_key not in html_id_cache:
+            html_id_cache[cache_key] = _html_ids(target)
+        if unquote(frag) not in html_id_cache[cache_key]:
+            bkey = (rel_dec, frag)
+            if bkey not in broken_anchor_keys:
+                broken_anchor_keys.add(bkey)
+                broken_anchors.append({
+                    'path': rel_dec,
+                    'fragment': frag,
+                    'label': _clean_resume_line(label_override) if label_override else '',
+                    'href': rel_dec + '#' + frag,
+                })
+            return True
+        return False
+
+    for chunk in [*explicit_next_links, *next_raw, *active_where_raw]:
+        for lbl, rel, frag in [*[(l, r, f) for l, r, f in md_link_re.findall(chunk)], *[('', r, f) for r, f in path_re.findall(chunk)]]:
+            rel_dec = unquote(rel)
+            try:
+                _, target = records.target_path(root, rel_dec)
+                valid = target.is_file() and not target.is_symlink()
+            except ValueError:
+                valid = False
+            if not valid:
+                if rel not in missing_links:
+                    missing_links.append(rel)
+            elif frag:
+                _check_broken_anchor(rel_dec, frag, lbl)
+
     def _try_add_link(rel, frag, label_override, seen, out, limit, skip_completed_practice=False, fallback_label_fn=None):
+        rel = unquote(rel)
         key = rel + ('#' + frag if frag else '')
-        if key in seen or rel in seen or len(out) >= limit:
+        if key in seen or (not frag and rel in seen) or len(out) >= limit:
             return
         if rel.startswith('questions/solutions/') and not show_solutions:
             return
@@ -1847,21 +1557,14 @@ def _extract_resume_summary(root, show_solutions=False, checkpoint=None):
         if target.is_file() and not target.is_symlink():
             effective_frag = frag
             effective_label = label_override
-            if frag and target.suffix.lower() in {'.html', '.htm'}:
-                cache_key = str(target)
-                if cache_key not in html_id_cache:
-                    html_id_cache[cache_key] = _html_ids(target)
-                if unquote(frag) not in html_id_cache[cache_key]:
-                    broken_anchors.append({
-                        'path': rel,
-                        'fragment': frag,
-                        'label': _clean_resume_line(label_override) if label_override else '',
-                        'href': rel + '#' + frag,
-                    })
-                    effective_frag = ''
-                    effective_label = _resume_fallback_label(rel)
+            if frag and _check_broken_anchor(rel, frag, label_override or ''):
+                effective_frag = ''
+                effective_label = _resume_fallback_label(rel)
+            effective_key = rel + ('#' + effective_frag if effective_frag else '')
+            if effective_key in seen:
+                return
             seen.add(key)
-            seen.add(rel)
+            seen.add(effective_key)
             href = relative_url(target, root) + ('#' + quote(unquote(effective_frag), safe='_-.:') if effective_frag else '')
             default_lbl = fallback_label_fn(rel) if fallback_label_fn else _resume_link_label(rel)
             lbl = _clean_resume_line(effective_label) if effective_label else default_lbl
@@ -1912,232 +1615,12 @@ def _extract_resume_summary(root, show_solutions=False, checkpoint=None):
         'where_links': where_links,
         'quick_links': [*next_links, *where_links],
         'broken_anchors': broken_anchors,
+        'missing_links': missing_links,
         'checkpoint_url': relative_url(cp_path, root) if cp_path.is_file() or checkpoint is not None else None,
         'revisit_items': cues['revisit_items'],
         'exam_dates': cues['exam_dates'],
         'unconfirmed_exam_dates': cues['unconfirmed_exam_dates'],
     }
-
-
-def _render_navigation(course_id, notice, sections, resume=None):
-    md = '# ' + course_id + ' · 课程文件导航\n\n' + notice + '\n'
-    resume_html = ''
-    if resume:
-        md += '\n## 续学断点\n\n'
-        rows_html = []
-        if resume.get('where'):
-            md += '- **上次停在哪**：' + resume['where'] + '\n'
-            rows_html.append(
-                '<div class="resume-row"><span class="resume-k">上次停在哪</span>'
-                '<span class="resume-v">' + escape(resume['where']) + '</span></div>'
-            )
-        if resume.get('next_step'):
-            md += '- **今天先做什么**：' + resume['next_step'] + '\n'
-            rows_html.append(
-                '<div class="resume-row"><span class="resume-k">今天先做什么</span>'
-                '<span class="resume-v">' + escape(resume['next_step']) + '</span></div>'
-            )
-        upcoming_exams = [e for e in (resume.get('exam_dates') or []) if e['days_remaining'] >= 0]
-        if upcoming_exams:
-            nearest = upcoming_exams[0]
-            today_iso = date.today().isoformat()
-            fallback_cd = '（今天）' if nearest['days_remaining'] == 0 else f"（还有 {nearest['days_remaining']} 天）"
-            md_cd = nearest['date'] + (f'（截至 {today_iso}：今天）' if nearest['days_remaining'] == 0 else f"（截至 {today_iso} 还有 {nearest['days_remaining']} 天）")
-            md += '- **临近考试**：' + md_cd + '\n'
-            rows_html.append(
-                '<div class="resume-row"><span class="resume-k">临近考试</span>'
-                '<span class="resume-v" data-exam-date="' + escape(nearest['date'], quote=True) + '" data-generated-date="' + escape(today_iso, quote=True) + '">'
-                + escape(nearest['date']) + '<span class="exam-countdown" data-exam-countdown>' + escape(fallback_cd) + '</span></span></div>'
-            )
-        unconfirmed_exams = resume.get('unconfirmed_exam_dates') or []
-        if unconfirmed_exams:
-            parts = []
-            for item in unconfirmed_exams[:4]:
-                tag = '备选' if item.get('status') == 'backup' else '待确认'
-                parts.append(item['date'] + '（' + tag + '）')
-            unconf_str = ' / '.join(parts) + '（未计入正式倒计时，确认后更新）'
-            md += '- **待确认考试日期**：' + unconf_str + '\n'
-            rows_html.append(
-                '<div class="resume-row"><span class="resume-k">待确认日期</span>'
-                '<span class="resume-v" data-unconfirmed-exam-dates>' + escape(unconf_str) + '</span></div>'
-            )
-        if resume.get('broken_anchors'):
-            broken_list = '、'.join(ba['href'] for ba in resume['broken_anchors'])
-            warn_str = broken_list + '（目标锚点不存在，已回退至页面首页，请修正 current.md）'
-            md += '- **续学锚点待修正**：' + warn_str + '\n'
-            rows_html.append(
-                '<div class="resume-row"><span class="resume-k">锚点待修正</span>'
-                '<span class="resume-v" data-broken-resume-anchors>' + escape(warn_str) + '</span></div>'
-            )
-        if resume.get('revisit_items'):
-            revisit_str = '；'.join(resume['revisit_items'][:3])
-            md += '- **待回访**：' + revisit_str + '\n'
-            rows_html.append(
-                '<div class="resume-row"><span class="resume-k">待回访</span>'
-                '<span class="resume-v">' + escape(revisit_str) + '</span></div>'
-            )
-        link_pills = []
-        md_links = []
-        next_links = resume.get('next_links') or []
-        where_links = resume.get('where_links') or []
-        cp_url = resume.get('checkpoint_url')
-        ordered_primary = next_links if next_links else where_links
-        ordered_secondary = where_links if next_links else []
-        if ordered_primary:
-            for idx, (label, url) in enumerate(ordered_primary):
-                cls = 'resume-cta' if idx == 0 else 'resume-link'
-                link_pills.append('<a class="' + cls + '" href="' + escape(url, quote=True) + '">' + escape(label) + '</a>')
-                md_links.append('[' + label + '](' + url + ')')
-            for label, url in ordered_secondary:
-                link_pills.append('<a class="resume-link" href="' + escape(url, quote=True) + '">' + escape(label) + '</a>')
-                md_links.append('[' + label + '](' + url + ')')
-            if cp_url:
-                link_pills.append('<a class="resume-link" href="' + escape(cp_url, quote=True) + '">完整断点 current.md</a>')
-                md_links.append('[完整断点 current.md](' + cp_url + ')')
-        else:
-            if cp_url:
-                link_pills.append('<a class="resume-cta" href="' + escape(cp_url, quote=True) + '">查看完整断点 current.md</a>')
-                md_links.append('[查看完整断点 current.md](' + cp_url + ')')
-        if md_links:
-            md += '- **直达入口**：' + ' · '.join(md_links) + '\n'
-        resume_html = (
-            '<section class="resume-card" aria-label="续学断点">'
-            '<div class="resume-head"><span class="resume-badge">续学断点</span></div>'
-            '<div class="resume-rows">' + ''.join(rows_html) + '</div>'
-            + ('<div class="resume-actions">' + ''.join(link_pills) + '</div>' if link_pills else '') +
-            '</section>'
-        )
-    counts = {label: len(rows) for label, rows in sections}
-    stat_pairs = [
-        ('资料', counts.get('资料分类', 0)),
-        ('笔记', counts.get('课后与章节笔记', 0)),
-        ('交互测验', counts.get('备考交互测验与闪卡', 0)),
-        ('练习题', counts.get('练习题', 0)),
-        ('题解集', counts.get('已展示的题解集', 0)),
-    ]
-    stats_html = ''.join(
-        '<div class="stat-pill"><span class="stat-val">' + str(val) + '</span><span class="stat-lbl">' + lbl + '</span></div>'
-        for lbl, val in stat_pairs if val or lbl in ('资料', '笔记', '交互测验')
-    )
-    section_blocks = []
-    collapsible_labels = {'资料分类', '章节索引'}
-    for label, rows in sections:
-        md += '\n## ' + label + '\n\n'
-        use_details = (not rows) or (label in collapsible_labels)
-        if not rows:
-            empty = ('作者解析单独保存在 questions/solutions/；按作答反馈或明确请求打开，当前总览不展开。'
-                     if label == '作者答案解析' else '尚未生成或登记。')
-            md += empty + '\n'
-            block = (
-                '<details class="nav-card nav-empty"><summary><span>' + escape(label) + '</span>'
-                '<span class="sec-count">0</span></summary><p class="empty-note">' + escape(empty) + '</p></details>'
-            )
-        else:
-            list_html = '<ul class="file-list">'
-            for text, url, detail in rows:
-                md += _format_md_row(text, url, detail)
-                if url:
-                    list_html += '<li><a href="' + escape(url, quote=True) + '">' + escape(text) + '</a>'
-                else:
-                    list_html += '<li><span>' + escape(text) + '</span>'
-                if detail:
-                    list_html += '<span class="row-detail"> — ' + escape(detail) + '</span>'
-                list_html += '</li>'
-            list_html += '</ul>'
-            if use_details:
-                open_attr = ' open' if len(rows) <= 12 else ''
-                block = (
-                    '<details class="nav-card nav-details"' + open_attr + '><summary><span>' + escape(label) + '</span>'
-                    '<span class="sec-count">' + str(len(rows)) + '</span></summary>' + list_html + '</details>'
-                )
-            else:
-                block = (
-                    '<section class="nav-card"><h2>' + escape(label) + ' <span class="sec-count">'
-                    + str(len(rows)) + '</span></h2>' + list_html + '</section>'
-                )
-        section_blocks.append(block)
-
-    css = (
-        ':root{color-scheme:light;--bg:#f6f7f3;--surface:#ffffff;--subtle:#eef1eb;--ink:#182420;--muted:#4b5d56;'
-        '--line:#d2dcd5;--accent:#1d634d;--accent-hover:#144a39;--accent-soft:#e4f0ea;--accent-ink:#134435;'
-        '--shadow:0 4px 18px rgba(20,42,34,.06);--font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}'
-        '@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#121816;--surface:#1a221f;'
-        '--subtle:#212b27;--ink:#e7eee9;--muted:#9eb0a7;--line:#2e3c36;--accent:#57b894;--accent-hover:#74cba9;'
-        '--accent-soft:#1b352c;--accent-ink:#c4f0de;--shadow:0 6px 20px rgba(0,0,0,.3)}}'
-        '@media print{:root,:root:not([data-theme="light"]){color-scheme:light;--bg:#fff;--surface:#fff;--subtle:#f5f5f5;--ink:#111;--muted:#444;--line:#ccc;--accent:#1d634d;--accent-soft:#eef3f0;--accent-ink:#134435;--shadow:none}}'
-        '*{box-sizing:border-box}'
-        'body{margin:0;background:var(--bg);color:var(--ink);font:1.03125rem/1.75 var(--font);overflow-wrap:anywhere}'
-        '::selection{background:var(--accent-soft);color:var(--accent-ink)}'
-        ':where(a,summary):focus-visible{outline:3px solid var(--accent);outline-offset:2px}'
-        'main{max-width:980px;margin:0 auto;padding:2rem 1.25rem 4rem}'
-        '.hub-head{padding-bottom:1.25rem;border-bottom:1px solid var(--line);margin-bottom:1.4rem}'
-        'h1{margin:0;font-size:1.875rem;line-height:1.25;letter-spacing:-.02em}'
-        '.notice{margin:.5rem 0 0;color:var(--muted);font-size:.95rem}'
-        '.stats-row{display:flex;flex-wrap:wrap;gap:.6rem;margin-top:1rem}'
-        '.stat-pill{padding:.55rem .85rem;border:1px solid var(--line);border-radius:10px;background:var(--surface);min-width:88px}'
-        '.stat-val{display:block;font-size:1.25rem;font-weight:700;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--accent-ink)}'
-        '.stat-lbl{font-size:.8125rem;color:var(--muted)}'
-        '.sec-count{font-size:.8125rem;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums;margin-left:.25rem}'
-        '.resume-card{background:var(--surface);border:1.5px solid var(--accent);border-radius:14px;padding:1.15rem 1.35rem;margin-bottom:1.25rem;box-shadow:var(--shadow)}'
-        '.resume-head{margin-bottom:.6rem}'
-        '.resume-badge{display:inline-block;padding:.15rem .55rem;border-radius:999px;background:var(--accent-soft);color:var(--accent-ink);font-size:.8rem;font-weight:700}'
-        '.resume-rows{display:grid;gap:.45rem}'
-        '.resume-row{display:grid;grid-template-columns:7.2rem minmax(0,1fr);gap:.6rem;align-items:baseline}'
-        '.resume-k{font-size:.875rem;font-weight:650;color:var(--muted)}'
-        '.resume-v{font-size:.97rem;color:var(--ink)}'
-        '.resume-actions{display:flex;flex-wrap:wrap;gap:.55rem;margin-top:.85rem;padding-top:.75rem;border-top:1px solid var(--subtle)}'
-        '.resume-cta{display:inline-flex;align-items:center;padding:.4rem .85rem;border-radius:9px;background:var(--accent);color:#fff;font-size:.9rem;font-weight:650;text-decoration:none}'
-        '@media(prefers-color-scheme:dark){.resume-cta{color:#0e1d17}}'
-        '.resume-cta:hover{background:var(--accent-hover)}'
-        '.resume-link{display:inline-flex;align-items:center;padding:.38rem .78rem;border-radius:9px;border:1px solid var(--line);background:var(--subtle);color:var(--accent-ink);font-size:.88rem;font-weight:600;text-decoration:none}'
-        '.resume-link:hover{border-color:var(--accent)}'
-        '.sections-grid{display:grid;gap:1rem}'
-        '.nav-card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:1.2rem 1.35rem;box-shadow:var(--shadow)}'
-        '.nav-empty{padding:.85rem 1.25rem;background:var(--subtle);box-shadow:none}'
-        'details.nav-card>summary{cursor:pointer;list-style:none;display:flex;align-items:baseline;justify-content:space-between;font-size:1.1rem;font-weight:700}'
-        'details.nav-card>summary::-webkit-details-marker{display:none}'
-        'details.nav-card[open]>summary{border-bottom:1px solid var(--line);padding-bottom:.5rem;margin-bottom:.75rem}'
-        'h2{margin:0 0 .75rem;font-size:1.15rem;display:flex;align-items:baseline;justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:.5rem}'
-        '.empty-note{margin:0;color:var(--muted);font-size:.9375rem}'
-        '.file-list{margin:0;padding:0;list-style:none}'
-        '.file-list li{padding:.42rem 0;border-bottom:1px solid var(--subtle)}'
-        '.file-list li:last-child{border-bottom:0;padding-bottom:0}'
-        '.file-list a{color:var(--accent);font-weight:600;text-decoration-thickness:.08em;text-underline-offset:.2em}'
-        '.file-list a:hover{color:var(--accent-hover)}'
-        '.row-detail{color:var(--muted);font-size:.92rem}'
-        '@media(max-width:40rem){main{padding:1.25rem .9rem 2.5rem}h1{font-size:1.5rem}.nav-card,.resume-card{padding:1rem}.resume-row{grid-template-columns:1fr;gap:.15rem}}'
-    )
-    has_countdown = 'data-exam-date="' in resume_html
-    countdown_script = (
-        '(() => {"use strict";const n=new Date(),t=Date.UTC(n.getFullYear(),n.getMonth(),n.getDate());'
-        'document.querySelectorAll("[data-exam-date]").forEach(e=>{'
-        'const m=/^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(e.getAttribute("data-exam-date")||"");if(!m)return;'
-        'const d=Math.round((Date.UTC(+m[1],+m[2]-1,+m[3])-t)/86400000);'
-        'const b=e.querySelector("[data-exam-countdown]");if(!b)return;'
-        'b.textContent=d===0?"（今天）":d>0?`（还有 ${d} 天）`:`（已过去 ${Math.abs(d)} 天）`;});})();'
-    )
-    if has_countdown:
-        script_hash = base64.b64encode(hashlib.sha256(countdown_script.encode('utf-8')).digest()).decode()
-        csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-" + script_hash + "'; base-uri 'none'; form-action 'none'"
-        script_tag = '<script>' + countdown_script + '</script>'
-    else:
-        csp = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
-        script_tag = ''
-    html = (
-        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-        '<meta http-equiv="Content-Security-Policy" content="' + escape(csp, quote=True) + '">'
-        '<title>' + escape(course_id) + ' · 课程文件导航</title><style>' + css + '</style></head>'
-        '<body><main>'
-        '<header class="hub-head">'
-        '<h1>' + escape(course_id) + ' · 课程文件导航</h1>'
-        '<p class="notice">' + escape(notice) + '</p>'
-        '<div class="stats-row">' + stats_html + '</div>'
-        '</header>'
-        + resume_html +
-        '<div class="sections-grid">' + ''.join(section_blocks) + '</div>'
-        '</main>' + script_tag + '</body></html>'
-    )
-    return md, html
 
 
 def build_indexes(root, expected_manifest, expected_targets, show_solutions=False, link_base=None, course_home=None,
@@ -2181,6 +1664,7 @@ def build_indexes(root, expected_manifest, expected_targets, show_solutions=Fals
             notice = ('新增资料放入 ' + inbox + '；明确接收新资料或当前任务涉及它时检查并分类，不在后台监控。'
                       '题目与作者解析分别保存；完整答案按作答反馈或明确请求展示。'
                       '旧题目路径保留，不把未知是否含答案的旧文件直接加入题目入口。')
+        notice = round_notice(root, notice, checkpoint)
         resume = _extract_resume_summary(root, show_solutions=show_solutions, checkpoint=checkpoint)
         md, html = _render_navigation(data['course_id'], notice, sections, resume=resume)
         source_md = '# 材料分类与章节索引\n\n由 materials.json 派生；实际阅读范围以登记正文为准。\n'
@@ -2213,6 +1697,7 @@ def build_legacy_indexes(root, course_id, expected_targets, show_solutions=False
         sections = _collect_output_sections(root, show_solutions=show_solutions)
         notice = ('既有课程沿用原只读资料来源（尚未建立资料归档清单 materials.json）。'
                   '题目与作者解析分别保存；完整答案按作答反馈或明确请求展示。')
+        notice = round_notice(root, notice, checkpoint)
         resume = _extract_resume_summary(root, show_solutions=show_solutions, checkpoint=checkpoint)
         md, html = _render_navigation(course_id, notice, sections, resume=resume)
         payload = {'index.md': md, 'index.html': html}

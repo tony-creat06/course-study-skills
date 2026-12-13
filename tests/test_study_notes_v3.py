@@ -57,6 +57,22 @@ class CoreReader(HTMLParser):
 
 
 class LectureNoteTests(unittest.TestCase):
+    def test_time_ordered_trajectory_is_scaled_and_directional(self):
+        plot = dict(caption='同一条射线上的两次交点', x_label='坐标 x', y_label='坐标 y',
+                    prediction='一圈之后离原点更远吗？', explanation='沿箭头从横轴正向起步。',
+                    points=[[2, 0], [2, 0], [0, 2], [-2, 0], [0, -2], [1, 0]])
+        self.data['items'][0]['trajectory_plot'] = plot
+        page = notes.render(self.data, self.base)
+        self.assertIn('class="trajectory-plot"', page)
+        self.assertIn('326.000,180.000 180.000,34.000', page)
+        self.assertIn('rotate(-135.000)', page)
+        self.assertIn('终点 (1, 0)', page)
+        for points in ([[0, 0]] * 4, [[1, 1]] * 4, [[1, 2], [0, 1], [1, float('nan')]],
+                       [[1, 0], [2, 3], ['<script>', 2]], [[1, 1]] * 2001):
+            with self.assertRaises(ValueError):
+                plot['points'] = points
+                notes.render(self.data, self.base)
+
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
@@ -152,6 +168,28 @@ class LectureNoteTests(unittest.TestCase):
         html = notes.render(self.data, self.base)
         self.assertIn('href="chapters/C01.html"', html)
         self.assertIn('为什么分离变量', html)
+
+    def test_teacher_maps_are_compatible_sources_with_version_checks(self):
+        root = self.base / 'course'
+        seed(root)
+        for path in ('materials.md', 'course-map.md'):
+            saved = notes.records.write_record(root, path, 'main', 'absent', '已讲内容与先修关系')
+            source = dict(module='course-study', path=path, sha256=saved['sha256'])
+            self.data['sources'].append(source)
+            self.data['items'][0]['source_refs'].append(path)
+            self.assertTrue(notes.source_list({'sources': [dict(source, module='study-planner')]}))
+            with self.assertRaisesRegex(ValueError, 'Duplicate'):
+                notes.source_list({'sources': [source, dict(source, module='study-planner')]})
+        for path in ('current.md', 'study-plan.md', 'course.md', 'materials.json', '../course-map.md'):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                notes.source_list({'sources': [dict(source, path=path)]})
+        html = notes.render(self.data, self.base)
+        rel = 'notes/chapters/C01.html'
+        first = notes.publish(root, rel, 'absent', self.data, html)
+        (root / 'course-map.md').write_text('先修关系已调整')
+        with self.assertRaisesRegex(ValueError, 'Stale feedback'):
+            notes.publish(root, rel, first['sha256'], self.data, html)
+        self.assertEqual((root / rel).read_text(), html)
 
     def test_v3_publish_protects_sources_and_manual_annotations(self):
         root = self.base / 'course'; seed(root)

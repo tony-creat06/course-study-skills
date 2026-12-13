@@ -9,7 +9,7 @@ on:
       tag:
         description: 'Dry-run version label for verification archive only (never publishes a Release)'
         required: false
-        default: 'v0.6.1'
+        default: 'v0.9.1'
 
 permissions:
   contents: read
@@ -117,9 +117,26 @@ jobs:
           print(f'Verified {len(expected_skills)} skills and {len(md_files)} Markdown files.')
           PY
 
+  windows-records:
+    name: Verify Windows shared records
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify native lock contention and versioned snapshots
+        run: python -B -m unittest discover -s tests -p test_record_platform.py -v
+
   package:
     name: Package and verify release archive
-    needs: verify
+    needs: [verify, windows-records]
     runs-on: ubuntu-latest
     permissions:
       contents: read

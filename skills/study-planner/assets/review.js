@@ -137,8 +137,8 @@
       const itemId = card.dataset.itemId || card.id;
       if (!blindDone.has(cardStorageId(card))) return;
       n += 1;
-      const itemTitle = card.dataset.title || card.querySelector("h2")?.textContent || itemId;
-      const source = card.dataset.source || "";
+      const itemTitle = (card.dataset.title || card.querySelector("h2")?.textContent || itemId).replace(/\s+/g, " ").trim();
+      const source = (card.dataset.source || "").replace(/\s+/g, " ").trim();
       lines.push(`- ${n}. [${itemId}] (${itemTitle}；来源：${source}) | blind_redo=passed | reproduction=true | grading=self_eval`);
     });
     return lines.join("\n");
@@ -213,7 +213,7 @@
     const source = card.dataset.source || "";
     const reviewText = (card.querySelector(".personal")?.textContent || "").replace(/^本题复盘\s*/, "").replace(/\s+/g, " ").trim().slice(0, 120);
     const lines = [
-      `$course-study 我在重做「${courseTitle}」中的「${title}」（${itemId}，来源：${source}）时还不够顺：`,
+      `请用 course-study 帮我解惑。我在重做「${courseTitle}」中的「${title}」（${itemId}，来源：${source}）时还不够顺：`,
     ];
     if (reviewText) lines.push(`当时记录的复盘：${reviewText}`);
     lines.push("请先不要重头照抄解答，帮我定位关键一步容易卡住的前提或变式切入点。");

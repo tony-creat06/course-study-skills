@@ -1,4 +1,4 @@
 interface:
-  display_name: "考试分析"
+  display_name: "考试要求与历年卷分析"
   short_description: "为系统课程或明确指定任务分析真实试卷的能力、题型、覆盖和分值。"
-  default_prompt: "请用 $exam-analysis 分析指定课程要求和试卷，保留原题来源与统计口径。"
+  default_prompt: "请用 $exam-analysis 重新核对当前轮次的课程要求和原卷，保留来源与统计口径。"

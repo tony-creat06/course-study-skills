@@ -176,6 +176,10 @@ def render_fragment(fragment, base, *, html_tags=None, html_attrs=None, math_att
     result = text_node(wrapper.text)
     for child in wrapper:
         result += node(child) + text_node(child.tail)
+    if '<' in result:
+        checker = math_text.StudentPage()
+        checker.feed(result)
+        checker.close()
     return result
 
 
@@ -291,7 +295,7 @@ def render(data, base):
         '</div>'
         '</div>'
         '<div class="blind-export-box" id="blind-export-box" hidden>'
-        '<label for="blind-export-text">可复制此盲测重做摘要回贴给 $study-planner 记录到 practice/：</label>'
+        '<label for="blind-export-text">可复制此盲测重做摘要回贴给 AI 规划器（study-planner）记录到 practice/：</label>'
         '<textarea id="blind-export-text" class="tutor-fallback" rows="5" readonly></textarea>'
         '</div>'
         '<div class="search-row">'
@@ -353,6 +357,7 @@ def main():
         records = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(records)
         if protected:
+            output = records.bind_page(args.root, output)
             saved = records.write_record(args.root, args.path, 'main', args.expected, output)
             print(json.dumps(dict(saved, items=item_count), ensure_ascii=False))
             return

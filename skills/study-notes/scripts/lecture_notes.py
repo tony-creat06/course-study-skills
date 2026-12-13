@@ -17,7 +17,7 @@ ROOT_FIELDS = {'schema_version', 'course', 'unit', 'kind', 'scope', 'sources',
 REQUIRED_ITEM_FIELDS = {'id', 'title', 'source', 'source_refs', 'body_html', 'summary_html'}
 ITEM_FIELDS = REQUIRED_ITEM_FIELDS | {'aliases', 'related', 'recall', 'hints',
                                      'answer_html', 'supplement_html', 'supplement_title',
-                                     'exam_basis', 'exam_reference', 'parameter_plot'}
+                                     'exam_basis', 'exam_reference', 'parameter_plot', 'trajectory_plot'}
 BASES = {'requirement': '课程明确要求', 'past-paper': '真题中出现过', 'reference': '自拟参考表达'}
 QUIZ_REQUIRED = {'id', 'section_id', 'source_refs', 'prompt_html', 'options', 'explanation_html'}
 QUIZ_FIELDS = QUIZ_REQUIRED | {'hints'}
@@ -42,12 +42,72 @@ def _safe_lesson_link_path(path):
     return path
 
 
+def trajectory_plot(plot, text):
+    """An oriented planar path sampled in time order, not a graph of y as a function of x."""
+    fields = {'caption', 'x_label', 'y_label', 'points', 'explanation'}
+    if not isinstance(plot, dict) or not fields <= plot.keys() or plot.keys() - fields - {'prediction'}:
+        raise ValueError('Invalid trajectory_plot fields')
+    labels = {k: text(v, 'trajectory ' + k) for k, v in plot.items() if k != 'points'}
+    points = plot['points']
+    if (not isinstance(points, list) or not 3 <= len(points) <= 2000
+            or any(not isinstance(p, list) or len(p) != 2 or any(
+                type(v) not in (int, float) or not 0 <= abs(v) <= 1e100 for v in p) for p in points)):
+        raise ValueError('Use 3–2000 finite [x,y] samples in time order')
+    extent = max(abs(v) for p in points for v in p)
+    if extent < 1e-100:
+        raise ValueError('Choose a nonzero trajectory scale')
+    xy = [(180 + 146 * (x / extent), 180 - 146 * (y / extent)) for x, y in points]
+    lengths = [math.dist(a, b) for a, b in zip(xy, xy[1:])]
+    total = sum(lengths)
+    if total < 1:
+        raise ValueError('A trajectory must show movement')
+    path = ' '.join(f'{x:.3f},{y:.3f}' for x, y in xy)
+    arrows = []
+    # Follow the local tangent at a fixed arc length, skipping repeated samples.
+    for frac in ([.25, .72] if total > 150 else [.5]):
+        left = frac * total
+        for (x, y), (u, v), length in zip(xy, xy[1:], lengths):
+            if length and left <= length:
+                angle = math.degrees(math.atan2(v-y, u-x))
+                x += left * (u-x) / length
+                y += left * (v-y) / length
+                arrows.append(f'<path transform="translate({x:.3f} {y:.3f}) rotate({angle:.3f})" '
+                              'd="M8 0L-6 -6L-3 0L-6 6Z" fill="currentColor"/>')
+                break
+            left -= length
+    a, b = xy[0]
+    c, d = xy[-1]
+    prediction = ('<p class="plot-predict">先想一想　' + labels['prediction'] + '</p>') if 'prediction' in labels else ''
+    return (
+        '<figure class="trajectory-plot"><figcaption>' + labels['caption'] + '</figcaption>' + prediction +
+        '<div>纵轴　' + labels['y_label'] + '</div>'
+        '<svg viewBox="0 0 360 360" role="img" aria-label="' + labels['caption'] + '">'
+        '<path d="M16 180H344M180 344V16M337 175L344 180L337 185M175 23L180 16L185 23" '
+        'stroke="currentColor" opacity=".55" fill="none"/>'
+        '<circle cx="180" cy="180" r="3" fill="currentColor"/>'
+        f'<polyline points="{path}" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"/>'
+        + ''.join(arrows) +
+        f'<circle cx="{a:.3f}" cy="{b:.3f}" r="7" stroke="currentColor" stroke-width="2.2" fill="none"/>'
+        f'<circle cx="{c:.3f}" cy="{d:.3f}" r="4.5" fill="currentColor"/></svg>'
+        '<div class="plot-x">横轴　' + labels['x_label'] + '</div>'
+        f'<p>○ 起点 ({points[0][0]:.5g}, {points[0][1]:.5g})　'
+        f'● 终点 ({points[-1][0]:.5g}, {points[-1][1]:.5g})</p>'
+        '<p>两轴等比例，交点为原点。箭头指向时间增加的方向。</p><p>' + labels['explanation'] + '</p></figure>'
+    )
+
+
 def parameter_plot(plot, text):
     """Discrete model comparisons. Only measured or precomputed arrays, never executable input."""
     fields = {'caption', 'x_label', 'y_label', 'parameter', 'x', 'series'}
-    if not isinstance(plot, dict) or set(plot) != fields:
+    compare = {'prediction', 'explanation'}
+    if not isinstance(plot, dict) or set(plot) not in (fields, fields | compare):
         raise ValueError('Invalid parameter_plot fields')
     labels = {k: text(plot[k], 'plot ' + k) for k in fields - {'x', 'series'}}
+    before = after = ''
+    if 'prediction' in plot:
+        before = '<p class="plot-predict"><strong>先想一想</strong>　' + text(plot['prediction'], 'prediction') + '</p>'
+        after = ('<details class="plot-explain"><summary>对照图像看原因</summary><p>'
+                 + text(plot['explanation'], 'explanation') + '</p></details>')
     x, series = plot['x'], plot['series']
 
     def finite(values):
@@ -73,13 +133,24 @@ def parameter_plot(plot, text):
     def label(px, py, value, align):
         return f'<text x="{px}" y="{py}" text-anchor="{align}" fill="currentColor">{value}</text>'
     lines = []
+    if before:
+        for i in (1, 2, 3):
+            y = 220 - 190 * i / 4
+            tick = low + (high - low) * i / 4
+            lines.append(f'<path d="M100 {y}H580" stroke="currentColor" opacity=".16"/>')
+            lines.append(label(90, y + 5, f'{tick:.5g}', 'end'))
     for idx, line in enumerate(series):
         points = ' '.join(f'{100+480*((a-x[0])/(x[-1]-x[0])):.3f},{220-190*((b-low)/(high-low)):.3f}'
                           for a, b in zip(x, line['y']))
+        if idx == 0 and before:
+            lines.append(f'<polyline data-baseline="" points="{points}" fill="none" stroke="currentColor" '
+                         'stroke-dasharray="7 6" stroke-width="2" opacity="0"/>')
         lines.append(f'<polyline data-curve="{names[idx]}" points="{points}" fill="none" '
                      f'stroke="currentColor" stroke-width="3" opacity="{0 if idx else 1}"/>')
+    if before:
+        after = ('<p data-comparison hidden>虚线为初始设置（' + names[0] + '），实线为当前设置。</p>' + after)
     return (
-        '<figure class="parameter-plot"><figcaption>' + labels['caption'] + '</figcaption>'
+        '<figure class="parameter-plot"><figcaption>' + labels['caption'] + '</figcaption>' + before +
         '<div class="plot-axis">' + labels['y_label'] + '</div>'
         '<svg viewBox="0 0 620 260" role="img" aria-label="' + labels['caption'] + '">'
         '<path d="M100 30V220H580" fill="none" stroke="currentColor"/>'
@@ -88,7 +159,7 @@ def parameter_plot(plot, text):
         + ''.join(lines) + '</svg><div class="plot-x">' + labels['x_label'] + '</div>'
         '<label>' + labels['parameter'] + ' <output aria-live="polite">' + names[0] + '</output>'
         '<input type="range" min="0" max="' + str(len(series)-1) + '" step="1" value="0" '
-        'aria-valuetext="' + names[0] + '" hidden></label></figure>'
+        'aria-valuetext="' + names[0] + '" hidden></label>' + after + '</figure>'
     )
 
 
@@ -134,6 +205,8 @@ def prepare(data, base, source_list, fragment, text, content):
         if not isinstance(refs, list) or not refs or any(not isinstance(ref, str) or ref not in source_paths for ref in refs):
             raise ValueError('source_refs must refer to declared module feedback')
         body = section_fragment(item['body_html'], item['id'], 'body_html')
+        if 'trajectory_plot' in item:
+            body += trajectory_plot(item['trajectory_plot'], text)
         if 'parameter_plot' in item:
             body += parameter_plot(item['parameter_plot'], text)
         summary = section_fragment(item['summary_html'], item['id'], 'summary_html')
@@ -417,7 +490,7 @@ def render(data, base, source_list, fragment, text, content):
                 qhints_html = '<div class="nq-hints">' + hint_divs + '<button type="button" class="ghost-btn" data-nq-hint>看一条提示</button></div>'
             quiz_cards.append(
                 '<section class="note-quiz-item" data-nq-item data-nq-id="' + q['id'] + '">'
-                '<div class="nq-head"><span class="nq-num">第 ' + str(qnum) + ' 题</span><span class="nq-sec">' + sec_title + '</span></div>'
+                '<div class="nq-head"><span class="nq-num">第 ' + str(qnum) + ' 题</span><span class="nq-sec" hidden>' + sec_title + '</span></div>'
                 '<div class="nq-prompt">' + q['prompt'] + '</div>'
                 + qhints_html +
                 '<div class="nq-options">' + ''.join(opts_html) + '</div>'
@@ -432,7 +505,7 @@ def render(data, base, source_list, fragment, text, content):
         quiz_panel_html = (
             '<div class="view-panel" data-panel="quiz" hidden>'
             '<div class="nq-bar">'
-            '<span class="nq-score" data-nq-score>已完成 0 / ' + str(len(prepared['quiz'])) + '</span>'
+            '<span class="nq-score" data-nq-score role="status">已完成 0 / ' + str(len(prepared['quiz'])) + '</span>'
             '<div class="nq-actions">'
             '<button type="button" class="ghost-btn" data-nq-retry-missed>只重做错题</button>'
             '<button type="button" class="ghost-btn" data-nq-show-all hidden>显示全部题目</button>'
@@ -504,5 +577,6 @@ def render(data, base, source_list, fragment, text, content):
         )
     summary_panel_body = concept_map_html + ''.join(summaries)
     panels = '<div id="chapter-content"><article class="view-panel" data-panel="full">' + ''.join(full) + '</article><div class="view-panel" data-panel="summary" hidden>' + summary_panel_body + '</div><div class="view-panel" data-panel="recall" hidden>' + recall_html + '</div>' + quiz_panel_html + '</div>'
-    storage_key = 'lecture-notes-' + hashlib.sha256((data['course'] + '::' + data['unit']).encode('utf-8')).hexdigest()[:16]
+    key_seed = data['course'] + '::' + data['unit'] + ('' if data.get('kind') == 'chapter' else '::' + str(data.get('kind', '')))
+    storage_key = 'lecture-notes-' + hashlib.sha256(key_seed.encode('utf-8')).hexdigest()[:16]
     return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="' + escape(csp, quote=True) + '"><meta name="feedback-versions" content="' + escape(versions, quote=True) + '"><meta name="note-coverage" content="' + escape(mapping, quote=True) + '"><title>' + prepared['title'] + '</title><style>' + css + '</style></head><body data-view="full" data-storage-key="' + storage_key + '"><div class="reading-progress" aria-hidden="true"><div class="reading-progress-bar" id="reading-progress-bar"></div></div><a class="skip-link" href="#chapter-content">跳到笔记正文</a><main class="notebook"><header class="chapter-header"><h1>' + prepared['title'] + '</h1><p class="subtitle">' + prepared['scope'] + '</p>' + intro + controls + search + '</header><div class="page-layout">' + sidebar + panels + '</div><footer class="chapter-footer"><p>可离线阅读。打印时包含完整正文和补充说明；结束打印后恢复原来的阅读视图。</p></footer><button type="button" id="back-to-top" class="back-to-top" hidden>' + ICONS['up'] + '<span>顶部</span></button></main><script>' + script + '</script></body></html>'

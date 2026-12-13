@@ -351,7 +351,7 @@ def render_question(q, note_href, paper_prefix):
         '</div>'
         '</div>'
         '<p class="retry-history-note" data-retry-history hidden></p>'
-        '<p class="exam-prelocked-note" data-exam-prelocked-note hidden>本题此前已在练习模式展开解析，已锁定不计入本次模考独立尝试；如需整卷重考可点击顶部「清空进度」。</p>'
+        '<p class="exam-prelocked-note" data-exam-prelocked-note hidden>本题此前已在练习模式展开解析，已锁定不计入本次模考独立尝试；如需整卷重考可使用顶部「重新做题」。</p>'
         '</header>'
     )
 
@@ -461,7 +461,7 @@ def render_question(q, note_href, paper_prefix):
     )
 
     return (
-        '<article class="quiz-card" data-question-card'
+        '<article class="quiz-card" tabindex="-1" data-question-card'
         ' data-qid="' + q['id'] + '"'
         ' data-paper-code="' + paper_code + '"'
         ' data-index="' + str(q['number']) + '"'
@@ -537,7 +537,7 @@ def content_version(prepared):
     return hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:12]
 
 
-def render_with_meta(data, base):
+def render_with_meta(data, base, *, scope=None):
     prepared = validate_and_prepare(data, base)
     has_q = bool(prepared['questions'])
     has_fc = bool(prepared['flashcards'])
@@ -547,12 +547,16 @@ def render_with_meta(data, base):
         paper_prefix = 'P' + paper_prefix
     # Changing the meaning of a printed number requires a new paper version.
     versioned_content = prepared if paper_prefix == 'Q' else dict(prepared, paper_prefix=paper_prefix)
+    if scope:
+        versioned_content = dict(versioned_content, study_scope=scope)
     quiz_version = content_version(versioned_content)
     base_key = 'quiz-studio-' + hashlib.sha256((prepared['course'] + '::' + prepared['unit']).encode('utf-8')).hexdigest()[:16]
     storage_key = base_key + ':' + quiz_version
 
     css = (ASSETS / 'quiz.css').read_text(encoding='utf-8')
-    script = (ASSETS.parents[1] / 'study-planner/assets/math-copy.js').read_text(encoding='utf-8') + '\n' + (ASSETS / 'quiz.js').read_text(encoding='utf-8')
+    script = '\n'.join(path.read_text(encoding='utf-8') for path in (
+        ASSETS.parents[1] / 'study-planner/assets/math-copy.js', ASSETS / 'quiz-retry.js', ASSETS / 'quiz.js',
+    ))
     script_hash = base64.b64encode(hashlib.sha256(script.encode('utf-8')).digest()).decode()
     csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-" + script_hash + "'; base-uri 'none'; form-action 'none'"
 
@@ -596,7 +600,8 @@ def render_with_meta(data, base):
         '<button type="button" class="ghost-btn" id="theme-toggle" aria-pressed="false">' + ICONS['sun'] + '<span>深色模式</span></button>'
         + worksheet_btn +
         '<button type="button" class="ghost-btn" id="print-quiz">' + ICONS['printer'] + '<span>打印解析版</span></button>'
-        '<button type="button" class="ghost-btn" id="reset-progress">' + ICONS['refresh'] + '<span>清空进度</span></button>'
+        '<button type="button" class="ghost-btn" id="reset-progress">' + ICONS['refresh'] + '<span>重新做题</span></button>'
+        '<button type="button" class="ghost-btn" id="erase-progress" title="永久删除本机这份测验的作答和草稿">清除本机记录</button>'
         '</div>'
     )
 
@@ -655,14 +660,15 @@ def render_with_meta(data, base):
             '<button type="button" class="ghost-btn" data-close-summary>返回题目</button>'
             '</div>'
             '<p class="honest-note" data-summary-note>本页结果按独立完成、使用提示、需订正与未作答分别统计，仅作本地自我检验，不直接等同于课程长期掌握。</p>'
+            '<button type="button" class="ghost-btn" data-review-correction hidden>回看原题</button>'
             '<div class="stat-grid" data-stat-grid></div>'
             '<div class="stage-banner" data-summary-exam-lock-notice hidden>'
             '<span>模考尚未交卷：按主题分布、易错点诊断与逐题反馈摘要将在交卷并锁定后开放。</span>'
             '<button type="button" class="primary-btn" data-summary-go-submit>前往交卷并批改</button>'
             '</div>'
             '<div class="summary-cols" data-summary-cols>'
-            '<section class="summary-block"><h3>按主题掌握分布</h3><div data-topic-breakdown></div></section>'
-            '<section class="summary-block"><h3>本次暴露的易错点</h3><div data-misconception-list></div></section>'
+            '<section class="summary-block"><h3>各主题作答情况</h3><div data-topic-breakdown></div></section>'
+            '<section class="summary-block"><h3>值得核对的地方</h3><div data-misconception-list></div></section>'
             '</div>'
             '<div class="summary-actions">'
             '<button type="button" class="primary-btn" data-copy-feedback>' + ICONS['copy'] + '<span>复制反馈摘要给 AI 规划器</span></button>'
@@ -754,8 +760,9 @@ def main():
             raw_text = source.read_text(encoding='utf-8')
             base_dir = source.parent
         data = json.loads(raw_text)
-        html, quiz_version = render_with_meta(data, base_dir)
+        html, quiz_version = render_with_meta(data, base_dir, scope=records.storage_scope(args.root) if protected and records.require_active(args.root) else None)
         if protected:
+            html = records.bind_page(args.root, html)
             saved = records.write_record(args.root, args.path, 'questions', args.expected, html, args.lock_timeout)
             print(json.dumps(dict(saved, content_version=quiz_version, questions=len(data.get('questions', [])), flashcards=len(data.get('flashcards', []))), ensure_ascii=False))
             return

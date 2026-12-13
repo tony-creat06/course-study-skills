@@ -11,6 +11,7 @@
   --accent-hover: #144a39;
   --accent-soft: #e4f0ea;
   --accent-ink: #134435;
+  --on-accent-solid: #ffffff;
   --ok: #1b6e49;
   --ok-bg: #e6f4ec;
   --ok-border: #8ec7aa;
@@ -48,6 +49,7 @@
     --accent-hover: #74cba9;
     --accent-soft: #1b352c;
     --accent-ink: #c4f0de;
+    --on-accent-solid: #0e1d17;
     --ok: #5cc995;
     --ok-bg: #173326;
     --ok-border: #2f6e50;
@@ -78,6 +80,7 @@
   --accent-hover: #74cba9;
   --accent-soft: #1b352c;
   --accent-ink: #c4f0de;
+  --on-accent-solid: #0e1d17;
   --ok: #5cc995;
   --ok-bg: #173326;
   --ok-border: #2f6e50;
@@ -307,11 +310,7 @@ button, input, select, textarea { font: inherit; }
 .primary-btn {
   border: 1px solid var(--accent);
   background: var(--accent);
-  color: #ffffff;
-}
-:root[data-theme="dark"] .primary-btn { color: #0e1d17; }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .primary-btn { color: #0e1d17; }
+  color: var(--on-accent-solid);
 }
 .primary-btn:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .primary-btn:disabled,
@@ -654,11 +653,7 @@ code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-si
 .opt-btn[aria-pressed="true"] .opt-key {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
-}
-:root[data-theme="dark"] .opt-btn[aria-pressed="true"] .opt-key { color: #0e1d17; }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .opt-btn[aria-pressed="true"] .opt-key { color: #0e1d17; }
+  color: var(--on-accent-solid);
 }
 .opt-item[data-selected="true"] {
   border-color: var(--accent);
@@ -698,12 +693,11 @@ code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-si
 }
 
 .opt-item[data-locked="true"] .opt-btn { cursor: default; }
-.opt-item[data-locked="true"]:hover { border-color: var(--line); background: var(--bg); }
 .opt-item[data-judge="correct"] { border-color: var(--ok-border); background: var(--ok-bg); }
 .opt-item[data-judge="correct"] .opt-key {
   border-color: var(--ok);
   background: var(--ok);
-  color: #ffffff;
+  color: var(--on-accent-solid);
 }
 .opt-item[data-judge="correct"] .opt-badge { color: var(--ok); }
 
@@ -714,7 +708,7 @@ code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-si
 .opt-item[data-judge="wrong"] .opt-key {
   border-color: var(--err);
   background: var(--err);
-  color: #ffffff;
+  color: var(--on-accent-solid);
 }
 .opt-item[data-judge="wrong"] .opt-badge { color: var(--err); }
 
@@ -971,6 +965,7 @@ code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-si
 .summary-head h2 { margin: 0; font-size: 1.45rem; }
 .honest-note { color: var(--muted); font-size: 0.9rem; margin: 0 0 1.25rem; }
 
+[data-review-correction] { margin-block: -0.45rem 1.2rem; }
 .stat-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -1133,6 +1128,10 @@ code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-si
   .studio-shell { inline-size: calc(100% - 1.5rem); padding-block: 1.15rem 2.5rem; }
   h1 { font-size: 1.5rem; }
   .quiz-card, .fc-card, .summary-panel { padding: 1.15rem 1.1rem; border-radius: 12px; }
+  .topic-row { flex-direction: column; gap: 0.1rem; }
+  .topic-row span { font-weight: 650; }
+  .topic-row strong { font-weight: 450; color: var(--muted); }
+  .stat-cell { padding: 0.75rem; }
   .nav-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .opt-rationale { padding-inline-start: 1rem; }
 }
@@ -1155,6 +1154,7 @@ code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-si
     --accent-hover: #144a39;
     --accent-soft: #eef3f0;
     --accent-ink: #134435;
+    --on-accent-solid: #ffffff;
     --ok: #1b6e49;
     --ok-bg: #eef7f2;
     --ok-border: #8ec7aa;
@@ -1172,14 +1172,16 @@ code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-si
   }
   body { background: #fff; color: #111; font-size: 10.5pt; line-height: 1.5; }
   .studio-shell { inline-size: auto; max-inline-size: none; padding: 0; }
-  .studio-toolbar, .quiz-rail, .focus-footer, .fc-nav, .fc-toolbar, .summary-panel, .skip-link, .note-backlink, .flag-btn, .hint-trigger, .extra-rationales-bar, .q-submit-row, .sa-eval, .fc-reveal-bar, .fc-triage, .stage-banner, .tutor-ask-btn, .tutor-prompt-fallback, .empty-state, .exam-prelocked-note { display: none !important; }
+  .studio-toolbar, .quiz-rail, .focus-footer, .fc-nav, .fc-toolbar, .summary-panel, .skip-link, .note-backlink, .flag-btn, .hint-trigger, .extra-rationales-bar, .q-submit-row, .sa-eval, .fc-reveal-bar, .fc-triage, [data-fc-hint-btn], .stage-banner, .tutor-ask-btn, .tutor-prompt-fallback, .empty-state, .exam-prelocked-note { display: none !important; }
   .quiz-layout { display: block; }
+  .equation { overflow: visible; }
+  table { display: table; inline-size: 100%; overflow: visible; }
   .quiz-card { box-shadow: none; border-color: #bbb; break-inside: auto; margin-block-end: 1.25rem; }
   .fc-card { box-shadow: none; border-color: #bbb; break-inside: avoid; margin-block-end: 1.25rem; }
   .q-head { break-after: avoid; }
   body[data-print-mode="worksheet"] #quiz-stage { display: block !important; }
   body[data-print-mode="worksheet"] #flashcards-stage { display: none !important; }
-  .quiz-card[hidden], .fc-card[hidden], .q-explain[hidden], .opt-rationale[hidden], .sa-reveal[hidden], .fc-back[hidden], .hint-item[hidden] { display: block !important; }
+  .quiz-card[hidden], .fc-card[hidden], .q-explain[hidden], .opt-rationale[hidden], .sa-reveal[hidden], .fc-back[hidden], .fc-hint-body[hidden], .hint-item[hidden] { display: block !important; }
   .q-ability[hidden], .q-topic[hidden] { display: inline-flex !important; }
   .q-id-tag[hidden] { display: inline !important; }
   .print-version-stamp {
@@ -1194,6 +1196,7 @@ code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-si
   body[data-print-mode="worksheet"] .sa-reveal,
   body[data-print-mode="worksheet"] .hint-item,
   body[data-print-mode="worksheet"] .fc-back,
+  body[data-print-mode="worksheet"] .fc-hint-body,
   body[data-print-mode="worksheet"] .opt-badge,
   body[data-print-mode="worksheet"] .q-ability,
   body[data-print-mode="worksheet"] .q-topic,
@@ -1204,6 +1207,7 @@ code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-si
   body[data-exam-active="true"] .sa-reveal,
   body[data-exam-active="true"] .hint-item,
   body[data-exam-active="true"] .fc-back,
+  body[data-exam-active="true"] .fc-hint-body,
   body[data-exam-active="true"] .opt-badge,
   body[data-exam-active="true"] .q-ability,
   body[data-exam-active="true"] .q-topic,

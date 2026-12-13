@@ -8,14 +8,22 @@
     const slider = plot.querySelector("input");
     const output = plot.querySelector("output");
     const curves = [...plot.querySelectorAll("[data-curve]")];
+    if (!slider || !output || !curves.length) return;
     function draw() {
-      const index = Number(slider.value);
+      const index = Math.max(0, Math.min(curves.length - 1, Number(slider.value) || 0));
       curves.forEach((curve, i) => curve.setAttribute("opacity", i === index ? "1" : "0"));
+      const baseline = plot.querySelector("[data-baseline]");
+      if (baseline) {
+        baseline.setAttribute("opacity", index === 0 ? "0" : "0.65");
+        const comp = plot.querySelector("[data-comparison]");
+        if (comp) comp.hidden = index === 0;
+      }
       output.textContent = curves[index].dataset.curve;
       slider.setAttribute("aria-valuetext", output.textContent);
     }
     slider.addEventListener("input", draw);
     slider.hidden = false;
+    draw();
   });
 
   const panels = [...content.querySelectorAll(".view-panel[data-panel]")];
@@ -635,6 +643,10 @@
   const nqScore = content.querySelector("[data-nq-score]");
   const nqShowAllBtn = content.querySelector("[data-nq-show-all]");
   const nqResults = new Map();
+  // Session-only context. Reloading a note cannot establish a first independent attempt.
+  const nqHinted = new Set();
+  const nqReviewed = new Set();
+  const nqAnswers = new Map();
 
   function copyTutorPrompt(btn, text, fallbackArea) {
     if (fallbackArea) {
@@ -666,19 +678,21 @@
         const source = recallCard.dataset.recallSource || "";
         const promptsText = [...recallCard.querySelectorAll("[data-recall-question]")].map(node => studentText(node)).join("；");
         prompt = [
-          `$course-study 我在复习「${docTitle}」的「${title}」（来源：${source}）回忆自检时卡住了：`,
+          `请用 course-study 帮我解惑。我在复习「${docTitle}」的「${title}」（来源：${source}）回忆自检时卡住了：`,
           `回忆问题：${promptsText}`,
           "请不要直接把结论整段贴给我，先用直觉和一步步提问帮我把关键条件和推导串起来。",
         ].join("\n");
         fallback = recallCard.querySelector("[data-note-tutor-fallback]");
       } else if (quizCard) {
         const qid = quizCard.dataset.nqId || "";
+        const answer = nqAnswers.get(quizCard);
         const sec = quizCard.querySelector(".nq-sec")?.textContent || "";
         const stem = studentText(quizCard.querySelector(".nq-prompt")).replace(/\s+/g, " ");
         prompt = [
-          `$course-study 我在做「${docTitle}」小节「${sec}」的概念自测（${qid}）时还没完全吃透：`,
+          `请用 course-study 帮我解惑。我在做「${docTitle}」小节「${sec}」的概念自测（${qid}）时还没完全吃透：`,
           `题干要点：${stem}`,
-          "请结合本章讲义帮我拆清容易混淆的前提或干扰项误区。",
+          ...(answer ? [answer.context + "选择了“" + answer.choice + "”，" + (nqResults.get(quizCard) ? "答对了。" : "答错了。")] : []),
+          "请结合我的选择，帮我判断这里最值得核对的条件。",
         ].join("\n");
         fallback = quizCard.querySelector("[data-note-tutor-fallback]");
       }
@@ -688,10 +702,16 @@
 
   function updateNoteQuizScore() {
     if (!nqScore || !nqItems.length) return;
-    const done = nqResults.size;
-    let right = 0;
-    nqResults.forEach(ok => { if (ok) right += 1; });
-    nqScore.textContent = `已完成 ${done} / ${nqItems.length} · 答对 ${right}`;
+    const scope = nqItems.filter(item => !item.hidden);
+    const done = scope.filter(item => nqResults.has(item));
+    const right = done.filter(item => nqResults.get(item));
+    const repeated = right.filter(item => nqAnswers.get(item).repeat).length;
+    const hinted = right.filter(item => nqAnswers.get(item).hinted && !nqAnswers.get(item).repeat).length;
+    const parts = [(scope.length < nqItems.length ? "错题重做" : "已完成") + ` ${done.length} / ${scope.length}`];
+    if (right.length > hinted + repeated) parts.push(`本页未用提示答对 ${right.length - hinted - repeated}`);
+    if (hinted) parts.push(`提示后答对 ${hinted}`);
+    if (repeated) parts.push(`重做答对 ${repeated}`);
+    nqScore.textContent = parts.join(" · ");
   }
 
   nqItems.forEach(item => {
@@ -701,12 +721,16 @@
     const hintBtn = item.querySelector("[data-nq-hint]");
     const hints = [...item.querySelectorAll(".hint")];
 
+    if (hintBtn) hintBtn.setAttribute("aria-expanded", "false");
     hintBtn?.addEventListener("click", () => {
+      if (nqResults.has(item)) return;
       const next = hints.find(h => h.hidden);
       if (!next) return;
       next.hidden = false;
+      nqHinted.add(item);
       const allShown = hints.every(h => !h.hidden);
       hintBtn.disabled = allShown;
+      hintBtn.setAttribute("aria-expanded", "true");
       hintBtn.textContent = allShown ? "已显示全部提示" : "再看一条提示";
     });
 
@@ -714,7 +738,14 @@
       opt.querySelector("[data-nq-pick]")?.addEventListener("click", () => {
         if (nqResults.has(item)) return;
         const isCorrect = opt.dataset.correct === "true";
+        const repeat = nqReviewed.has(item);
+        const hinted = nqHinted.has(item);
+        const context = repeat ? "看过解析后重做，" : hinted ? "看过提示后，" : "这次未用本题提示，";
+        const choice = studentText(opt.querySelector(".nq-label")).replace(/\s+/g, " ").trim();
+        nqAnswers.set(item, { repeat, hinted, context, choice });
+        nqReviewed.add(item);
         nqResults.set(item, isCorrect);
+        item.querySelector(".nq-sec").hidden = false;
         opts.forEach(other => {
           other.dataset.locked = "true";
           const otherCorrect = other.dataset.correct === "true";
@@ -738,9 +769,12 @@
           if (rationale && (other === opt || otherCorrect)) rationale.hidden = false;
         });
         if (verdict) {
-          verdict.textContent = isCorrect ? "回答正确" : "回答有误，请对照解析与笔记正文核对";
+          verdict.textContent = isCorrect
+            ? (repeat ? "重做答对了。下次换个情境试试。" : hinted ? "借助提示答对了。可以回想一下提示帮你补了哪一步。" : "回答正确")
+            : "先对照所选项和正确项，找出两者判断不同的条件。";
           verdict.dataset.tone = isCorrect ? "ok" : "err";
         }
+        if (hintBtn) hintBtn.disabled = true;
         if (explain) explain.hidden = false;
         updateNoteQuizScore();
       });
@@ -750,6 +784,8 @@
   function resetNoteQuizItem(item) {
     item.querySelectorAll("[data-note-tutor-fallback]").forEach(clearTutorDraft);
     nqResults.delete(item);
+    nqAnswers.delete(item);
+    item.querySelector(".nq-sec").hidden = true;
     item.hidden = false;
     item.querySelectorAll(".nq-opt").forEach(opt => {
       delete opt.dataset.locked;
@@ -768,7 +804,7 @@
     if (explain) explain.hidden = true;
     item.querySelectorAll(".hint").forEach(h => { h.hidden = true; });
     const hintBtn = item.querySelector("[data-nq-hint]");
-    if (hintBtn) { hintBtn.disabled = false; hintBtn.textContent = "看一条提示"; }
+    if (hintBtn) { hintBtn.disabled = false; hintBtn.setAttribute("aria-expanded", "false"); hintBtn.textContent = "看一条提示"; }
   }
 
   content.querySelector("[data-nq-reset]")?.addEventListener("click", () => {
@@ -784,7 +820,8 @@
   content.querySelector("[data-nq-retry-missed]")?.addEventListener("click", () => {
     const missed = nqItems.filter(item => nqResults.get(item) === false);
     if (!missed.length) {
-      if (nqScore) nqScore.textContent = "当前没有错题可重做";
+      updateNoteQuizScore();
+      if (nqScore) nqScore.textContent += " · 当前没有错题可重做";
       return;
     }
     let hidAny = false;
@@ -869,6 +906,7 @@
     readingLocations.forEach(section => { section.hidden = false; });
     disclosures.forEach(detail => { detail.open = true; });
     viewButtons.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.viewChoice === "full")));
+    if (typeof CSS !== "undefined" && CSS?.highlights) CSS.highlights.delete("note-search");
   }
 
   function restoreAfterPrint() {
@@ -883,6 +921,9 @@
       if (pressed === null) button.removeAttribute("aria-pressed");
       else button.setAttribute("aria-pressed", pressed);
     });
+    if (search?.value?.trim()) {
+      updateSearchHighlights(search.value.normalize("NFKC").toLocaleLowerCase().trim().split(/\s+/).filter(Boolean));
+    }
   }
 
   document.getElementById("print-notes")?.addEventListener("click", () => window.print());

@@ -68,7 +68,7 @@ def mask_code(source):
             lines.append(blank(line))
             if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and stripped.strip(fence[0]) == '':
                 fence = None
-        elif match:
+        elif match and (match[1][0] != '`' or '`' not in line[match.end():]):
             fence = match[1]
             lines.append(blank(line))
         else:
@@ -87,9 +87,16 @@ def check(source):
 
     active = None
     closing = {'$': '$', '$$': '$$', r'\(': r'\)', r'\[': r'\]'}
-    for token in TOKENS.finditer(text):
+    pos = 0
+    while True:
+        token = TOKENS.search(text, pos)
+        if token is None:
+            break
         if math_text._escaped(text, token.start()):
+            # Advance only past the escaped leading character (e.g. "\$$x$" skips "\$" and still reads "$x$").
+            pos = token.start() + 1
             continue
+        pos = token.end()
         value = token[0]
         if active:
             start, opener, content_start = active
@@ -114,6 +121,8 @@ def check(source):
                 active = None
             elif value in {r'\)', r'\]'}:
                 report(token.start(), 'delimiter', 'Math closing delimiter does not match its opening delimiter.')
+            elif value in {'$', '$$', r'\(', r'\['}:
+                report(token.start(), 'delimiter', 'Nested or mismatched math delimiter inside active math span.')
         elif value in closing:
             rest = text[token.end():].split('\n', 1)[0]
             # Suite skill invocations ($study-planner, $course-study, ...) are command text.
@@ -131,7 +140,10 @@ def check(source):
     outside = list(text)
     for start, end in spans:
         outside[start:end] = blank(text[start:end])
-    for command in PLAIN_TEX.finditer(''.join(outside)):
+    outside_text = math_text._WINDOWS_PATH.sub(lambda m: blank(m.group(0)), ''.join(outside))
+    for command in PLAIN_TEX.finditer(outside_text):
+        if math_text._escaped(outside_text, command.start()):
+            continue
         report(command.start(), 'outside-math', 'TeX command outside a math delimiter; inspect presentation.', 'warning')
     return sorted(issues, key=lambda x: (x['line'], x['column']))
 

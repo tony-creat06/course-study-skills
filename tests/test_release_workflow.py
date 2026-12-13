@@ -37,6 +37,9 @@ class ReleaseWorkflowIntegrityTests(unittest.TestCase):
             self.assertIn('tests.test_student_output', text, rel_path)
         release_text = (ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8')
         self.assertIn('not r.skipped', release_text)
+        self.assertIn('windows-records:', release_text)
+        self.assertIn('test_record_platform.py', release_text)
+        self.assertIn('needs: [verify, windows-records]', release_text)
 
     def test_release_workflow_tag_glob_matches_semver_tags(self):
         text = (ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8')

@@ -277,7 +277,7 @@ const scenarios = {
 
       cards[0].querySelector("[data-review-tutor-prompt]").click();
       const prompt = cards[0].querySelector("[data-review-tutor-fallback]").value;
-      assert.ok(prompt.includes("$course-study"));
+      assert.ok(prompt.includes("请用 course-study"));
       assert.ok(prompt.includes("错题：本征值正交性"));
       assert.ok(prompt.includes("漏写了非简并前提"));
     });
@@ -333,20 +333,20 @@ const scenarios = {
       assert.strictEqual(items[0].hidden, false, "Show-all must unhide correct items");
       assert.strictEqual(items[0].querySelector('[data-nq-opt="A"] [data-nq-pick]').disabled, true, "Show-all must preserve answered Q1 state");
 
-      // 5) Note tutor prompt buttons on both concept quiz and recall card build $course-study prompts.
+      // 5) Note tutor prompt buttons on both concept quiz and recall card build portable course-study prompts.
       const quizTutorBtn = items[0].querySelector("[data-note-tutor-prompt]");
       assert.ok(quizTutorBtn);
       quizTutorBtn.click();
       const quizFb = items[0].querySelector("[data-note-tutor-fallback]");
       assert.strictEqual(quizFb.hidden, false);
-      assert.ok(quizFb.value.includes("$course-study"), quizFb.value);
+      assert.ok(quizFb.value.includes("请用 course-study"), quizFb.value);
 
       const recallTutorBtn = tasks[0].querySelector("[data-note-tutor-prompt]");
       assert.ok(recallTutorBtn);
       recallTutorBtn.click();
       const recallFb = tasks[0].querySelector("[data-note-tutor-fallback]");
       assert.strictEqual(recallFb.hidden, false);
-      assert.ok(recallFb.value.includes("$course-study"), recallFb.value);
+      assert.ok(recallFb.value.includes("请用 course-study"), recallFb.value);
     });
 
     // Reload with same storage: recallMarks persistence keeps task 0 marked known.

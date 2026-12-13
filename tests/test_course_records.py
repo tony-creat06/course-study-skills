@@ -377,7 +377,7 @@ records.write_bundle(ROOT, ROLE, UPDATES)
 
 class ReadOnlyPlatformTests(unittest.TestCase):
     def test_read_without_fcntl_and_clear_unsupported_write(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(records, 'fcntl', None):
+        with tempfile.TemporaryDirectory() as folder, patch.object(records, 'fcntl', None), patch.object(records, 'msvcrt', None):
             root = Path(folder) / 'records'
             self.assertEqual(records.read_record(root, 'current.md')['sha256'], 'absent')
             with self.assertRaisesRegex(ValueError, 'macOS/Linux'):

@@ -7,7 +7,6 @@ from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
-import posixpath
 import re
 import shlex
 import sys
@@ -15,6 +14,12 @@ from urllib.parse import quote, unquote, urlsplit
 import uuid
 
 import course_files as files
+import course_rounds as rounds
+import learning_evidence
+from feedback_sources import (
+    _bind_feedback_question_refs, _extract_feedback_question_ids, _extract_feedback_quiz_versions,
+    _extract_html_quiz_version, _feedback_mentions_any_id, _parse_question_refs,
+)
 import course_records as records
 import exam_provenance
 import math_text
@@ -75,7 +80,7 @@ def collect_sources(paths, root, materials, excluded=()):
     excluded_paths = [Path(p) for p in excluded]
 
     def is_excluded(path):
-        return files.beneath(path, root) or any(files.beneath(path, ex) for ex in excluded_paths)
+        return files.output_tree(path, root) or any(files.beneath(path, ex) for ex in excluded_paths)
 
     for value in paths:
         source = files.plain_path(value)
@@ -182,334 +187,11 @@ def artifact_spec(root, item):
                 or any(not isinstance(x, str) or not x.strip() for x in bound_refs)):
             raise ValueError('feedback expected[].question_refs must be a nonempty list of question_ref ids or paths')
         bound_refs = [x.strip() for x in bound_refs]
-    spec = {'path': str(target.relative_to(root)), 'kind': item['kind'], 'freshness': mode,
+    spec = {'path': target.relative_to(root).as_posix(), 'kind': item['kind'], 'freshness': mode,
             'before': before_digest, 'sources': [capture(p) for p in dependencies]}
     if bound_refs is not None:
         spec['question_refs'] = bound_refs
     return spec
-
-
-class _BodyQuizVersionExtractor(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.quiz_version = None
-
-    def handle_starttag(self, tag, attrs):
-        if tag.lower() == 'body' and self.quiz_version is None:
-            for key, value in attrs:
-                if key.lower() == 'data-quiz-version' and value:
-                    cleaned = value.strip().lower()
-                    if re.fullmatch(r'[0-9a-f]{12}', cleaned):
-                        self.quiz_version = cleaned
-
-
-def _extract_html_quiz_version(path):
-    if path.suffix.lower() not in {'.html', '.htm'}:
-        return None
-    try:
-        text = path.read_text(encoding='utf-8')
-    except (OSError, UnicodeError):
-        return None
-    parser = _BodyQuizVersionExtractor()
-    parser.feed(text)
-    return parser.quiz_version
-
-
-def _feedback_lines(text):
-    """Ignore examples in fenced code and quoted history."""
-    fence = None
-    for line in text.splitlines():
-        stripped = line.strip()
-        marker = re.match(r'^(`{3,}|~{3,})', stripped)
-        if marker:
-            token = marker[1]
-            if fence is None:
-                fence = token
-            elif token[0] == fence[0] and len(token) >= len(fence) and stripped.strip(token[0]) == '':
-                fence = None
-            continue
-        if fence is None and not line.lstrip().startswith('>'):
-            yield line
-
-
-_FEEDBACK_VERSION = re.compile(
-    r'(?<![A-Za-z0-9_])quiz_version\s*=\s*([^`\s,;|)）\]】*，。；：、！？「」『』]+)', re.IGNORECASE,
-)
-
-
-def _extract_feedback_quiz_versions(text):
-    """Return complete versions and fragments from explicit, unquoted version tokens."""
-    versions, fragments = [], []
-    for line in _feedback_lines(text):
-        for match in _FEEDBACK_VERSION.finditer(line):
-            token = match[1].rstrip('.,;:。，；：*_~').lower()
-            dest = versions if _valid_quiz_version(token) else fragments
-            if token and token not in dest:
-                dest.append(token)
-    return versions, fragments
-
-
-def _extract_feedback_question_ids(text):
-    """Extract question IDs from standard interactive-quiz feedback summary rows."""
-    found = []
-    for match in re.finditer(r'^\s*[-*]\s*\d+\.\s*\[([^\]]+)\]\s*\([^\n|]*\)\s*\|', text, re.MULTILINE):
-        qid = match.group(1).strip()
-        if qid and qid not in found:
-            found.append(qid)
-    return found
-
-
-def _feedback_mentions_any_id(text, candidates):
-    for cand in candidates:
-        if not cand:
-            continue
-        if re.search(r'(?<![A-Za-z0-9_-])' + re.escape(cand) + r'(?![A-Za-z0-9_-])', text):
-            return True
-    return False
-
-
-def _valid_quiz_version(value):
-    return isinstance(value, str) and bool(re.fullmatch(r'[0-9a-f]{12}', value.strip().lower()))
-
-
-class _HtmlQuestionIdsExtractor(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.qids = set()
-        self.paper_codes = {}
-
-    def handle_starttag(self, tag, attrs):
-        attr_map = {k.lower(): (v or '').strip() for k, v in attrs}
-        qid = attr_map.get('data-qid', '')
-        paper_code = attr_map.get('data-paper-code', '')
-        if qid:
-            self.qids.add(qid)
-            if paper_code:
-                self.paper_codes[paper_code] = qid
-
-
-def _extract_html_quiz_questions(path):
-    if path.suffix.lower() not in {'.html', '.htm'}:
-        return set(), {}
-    try:
-        text = path.read_text(encoding='utf-8')
-    except (OSError, UnicodeError):
-        return set(), {}
-    parser = _HtmlQuestionIdsExtractor()
-    parser.feed(text)
-    return parser.qids, parser.paper_codes
-
-
-def _extract_html_qids(path):
-    qids, _ = _extract_html_quiz_questions(path)
-    return qids
-
-
-def _id_matches_question_target(qid, target, rel):
-    stem = target.stem
-    if qid == stem:
-        return True
-    if re.match(r'^' + re.escape(stem) + r'(?:[-_.:/(]|$)', qid):
-        return True
-    if rel.startswith('quizzes/') and target.suffix.lower() in {'.html', '.htm'}:
-        qids, paper_codes = _extract_html_quiz_questions(target)
-        return qid in qids or qid in paper_codes
-    return False
-
-
-def _parse_question_refs(root, raw_refs):
-    if not isinstance(raw_refs, list):
-        raise ValueError('question_refs must be a list of existing question/quiz references')
-    refs = []
-    seen = set()
-    allowed_keys = {'id', 'path', 'sha256', 'quiz_version', 'legacy_quiz_version',
-                    'unverified_quiz_version', 'alias_reason', 'feedback_path'}
-    for item in raw_refs:
-        if not isinstance(item, dict) or set(item) - allowed_keys:
-            raise ValueError('Each question_ref uses path and optional id, sha256, quiz_version, legacy_quiz_version, unverified_quiz_version, alias_reason or feedback_path')
-        version_modes = [k for k in ('quiz_version', 'legacy_quiz_version') if k in item]
-        if item.get('unverified_quiz_version'):
-            version_modes.append('unverified_quiz_version')
-        if len(version_modes) > 1:
-            raise ValueError('question_ref cannot combine ' + ', '.join(version_modes))
-        rel_input = item.get('path')
-        if not isinstance(rel_input, str) or not rel_input.strip():
-            raise ValueError('Each question_ref requires a course-relative path')
-        _, target = records.target_path(root, rel_input)
-        rel = str(target.relative_to(root))
-        if not (rel.startswith('questions/') or rel.startswith('quizzes/')):
-            raise ValueError('question_refs must point under questions/ or quizzes/: ' + rel)
-        if rel in seen:
-            raise ValueError('Duplicate question_ref path: ' + rel)
-        seen.add(rel)
-        if not target.is_file():
-            raise ValueError('Referenced question file is missing: ' + rel)
-        actual_sha = files.sha_file(target)
-        expected_sha = item.get('sha256')
-        if expected_sha is not None:
-            if not isinstance(expected_sha, str) or len(expected_sha) != 64 or any(c not in '0123456789abcdef' for c in expected_sha):
-                raise ValueError('question_ref sha256 must be a 64-character lowercase SHA256 digest')
-            if expected_sha != actual_sha:
-                raise ValueError('Referenced question version changed; re-read before grading: ' + rel)
-        actual_quiz_version = _extract_html_quiz_version(target) if rel.startswith('quizzes/') else None
-        expected_quiz_version = item.get('quiz_version')
-        if expected_quiz_version is not None:
-            if not rel.startswith('quizzes/'):
-                raise ValueError('quiz_version is only supported for quizzes/ references: ' + rel)
-            if not _valid_quiz_version(expected_quiz_version):
-                raise ValueError('question_ref quiz_version must be a 12-character hex version')
-            expected_quiz_version = expected_quiz_version.strip().lower()
-            if actual_quiz_version != expected_quiz_version:
-                raise ValueError('Referenced quiz content version changed; re-read before grading: ' + rel)
-        legacy_quiz_version = item.get('legacy_quiz_version')
-        if legacy_quiz_version is not None:
-            if not rel.startswith('quizzes/'):
-                raise ValueError('legacy_quiz_version is only supported for quizzes/ references: ' + rel)
-            if not _valid_quiz_version(legacy_quiz_version):
-                raise ValueError('question_ref legacy_quiz_version must be a 12-character hex version')
-            legacy_quiz_version = legacy_quiz_version.strip().lower()
-            if actual_quiz_version and legacy_quiz_version == actual_quiz_version:
-                raise ValueError('legacy_quiz_version matches current quiz version; use normal quiz_version instead: ' + rel)
-        unverified_quiz_version = item.get('unverified_quiz_version', False)
-        if type(unverified_quiz_version) is not bool:
-            raise ValueError('question_ref unverified_quiz_version must be a boolean')
-        if unverified_quiz_version and not rel.startswith('quizzes/'):
-            raise ValueError('unverified_quiz_version is only supported for quizzes/ references: ' + rel)
-        alias_reason = item.get('alias_reason')
-        if alias_reason is not None:
-            if not isinstance(alias_reason, str) or not alias_reason.strip():
-                raise ValueError('question_ref alias_reason must be nonempty text')
-            alias_reason = alias_reason.strip()
-        qid = item.get('id')
-        if qid is not None:
-            if not isinstance(qid, str) or not qid.strip():
-                raise ValueError('question_ref id must be nonempty text')
-            qid = qid.strip()
-            if (not _id_matches_question_target(qid, target, rel)
-                    and not alias_reason and not legacy_quiz_version):
-                raise ValueError(
-                    'question_ref id ' + qid + ' does not match referenced file stem ' + target.stem
-                    + ' (' + rel + '); verify the target path or supply explicit alias_reason for verified historical/multi-question files'
-                )
-        else:
-            qid = target.stem
-        feedback_path = item.get('feedback_path')
-        if feedback_path is not None:
-            if not isinstance(feedback_path, str) or not feedback_path.strip():
-                raise ValueError('question_ref feedback_path must be a course-relative path under practice/')
-            _, fb_target = records.target_path(root, feedback_path.strip())
-            fb_rel = str(fb_target.relative_to(root))
-            if not fb_rel.startswith('practice/') or fb_target.suffix != '.md':
-                raise ValueError('question_ref feedback_path must point to a practice/*.md feedback record: ' + fb_rel)
-            feedback_path = fb_rel
-        ref = {'id': qid, 'path': rel, 'sha256': actual_sha}
-        if rel.startswith('quizzes/') and target.suffix.lower() in {'.html', '.htm'}:
-            html_qids, paper_codes = _extract_html_quiz_questions(target)
-            if html_qids:
-                ref['html_qids'] = sorted(html_qids)
-            if paper_codes:
-                ref['paper_code_map'] = paper_codes
-        if actual_quiz_version:
-            ref['quiz_version'] = actual_quiz_version
-        if legacy_quiz_version:
-            ref['legacy_quiz_version'] = legacy_quiz_version
-        if unverified_quiz_version:
-            ref['unverified_quiz_version'] = True
-        if alias_reason:
-            ref['alias_reason'] = alias_reason
-        if feedback_path:
-            ref['feedback_path'] = feedback_path
-        refs.append(ref)
-    return refs
-
-
-def _feedback_stem_matches_ref(fb_path, ref):
-    fb_stem = Path(fb_path).stem
-    candidates = {ref['id'], Path(ref['path']).stem}
-    if fb_stem in candidates:
-        return True
-    return any(re.match(r'^' + re.escape(c) + r'(?:[-_.:/(]|$)', fb_stem) for c in candidates)
-
-
-def _bind_feedback_question_refs(expected_specs, question_refs):
-    """Bind each feedback artifact in expected_specs to its exact question_ref indices."""
-    fb_specs = [e for e in expected_specs if e.get('kind') == 'feedback']
-    if not fb_specs or not question_refs:
-        for ref in question_refs:
-            if ref.get('feedback_path'):
-                raise ValueError('question_ref feedback_path requires a matching feedback artifact in expected: ' + ref['feedback_path'])
-        return {}
-    fb_paths = [e['path'] for e in fb_specs]
-    fb_set = set(fb_paths)
-    bindings = {p: [] for p in fb_paths}
-    ref_bound_to = {idx: set() for idx in range(len(question_refs))}
-
-    # 1) Explicit feedback_path on question_refs.
-    for idx, ref in enumerate(question_refs):
-        fb_p = ref.get('feedback_path')
-        if fb_p:
-            if fb_p not in fb_set:
-                raise ValueError('question_ref feedback_path is not declared in expected feedback artifacts: ' + fb_p)
-            bindings[fb_p].append(idx)
-            ref_bound_to[idx].add(fb_p)
-
-    # 2) Explicit question_refs list on expected feedback items.
-    for spec in fb_specs:
-        tokens = spec.get('question_refs')
-        if not tokens:
-            continue
-        fb_p = spec['path']
-        for tok in tokens:
-            by_path = [i for i, r in enumerate(question_refs) if r['path'] == tok]
-            if len(by_path) == 1:
-                matches = by_path
-            else:
-                matches = [i for i, r in enumerate(question_refs) if r['id'] == tok]
-            if not matches:
-                raise ValueError('Feedback ' + fb_p + ' references unknown question_ref: ' + tok)
-            if len(matches) > 1:
-                raise ValueError('Feedback ' + fb_p + ' question_ref id is ambiguous (' + tok + '); use the question_ref path instead')
-            idx = matches[0]
-            ref_explicit_fb = question_refs[idx].get('feedback_path')
-            if ref_explicit_fb and ref_explicit_fb != fb_p:
-                raise ValueError('Conflicting feedback binding for ' + question_refs[idx]['path'] + ': ' + ref_explicit_fb + ' vs ' + fb_p)
-            if idx not in bindings[fb_p]:
-                bindings[fb_p].append(idx)
-                ref_bound_to[idx].add(fb_p)
-
-    # 3) Unbound refs: single feedback binds all; multiple feedback files require unambiguous match or explicit binding.
-    for idx, ref in enumerate(question_refs):
-        if ref_bound_to[idx]:
-            continue
-        if len(fb_paths) == 1:
-            fb_p = fb_paths[0]
-            bindings[fb_p].append(idx)
-            ref_bound_to[idx].add(fb_p)
-            continue
-        eligible = [spec['path'] for spec in fb_specs if not spec.get('question_refs')]
-        matched = [fb_p for fb_p in eligible if _feedback_stem_matches_ref(fb_p, ref)]
-        if len(matched) == 1:
-            fb_p = matched[0]
-            bindings[fb_p].append(idx)
-            ref_bound_to[idx].add(fb_p)
-        else:
-            raise ValueError(
-                'Ambiguous feedback binding across multiple feedback files for ' + ref['id'] + ' (' + ref['path']
-                + '); explicitly bind each feedback via expected[].question_refs or question_refs[].feedback_path'
-            )
-
-    if len(fb_paths) > 1:
-        unbound_fb = [p for p in fb_paths if not bindings[p]]
-        if unbound_fb:
-            raise ValueError(
-                'Feedback artifact(s) not bound to any question_ref: ' + ', '.join(unbound_fb)
-                + '; declare expected[].question_refs or question_refs[].feedback_path'
-            )
-    for fb_p, bound_indices in bindings.items():
-        quiz_paths = {question_refs[i]['path'] for i in bound_indices if question_refs[i]['path'].startswith('quizzes/')}
-        if len(quiz_paths) > 1:
-            raise ValueError('Bind a separate feedback artifact to each quiz: ' + fb_p)
-    return bindings
 
 
 def _iter_exam_files(root, include_brief=True):
@@ -524,9 +206,9 @@ def _iter_exam_files(root, include_brief=True):
         if any(part.startswith('.') for part in rel_parts):
             continue
         if p.is_symlink():
-            raise ValueError('Exam analysis paths cannot traverse symlinks: ' + str(p.relative_to(root)))
+            raise ValueError('Exam analysis paths cannot traverse symlinks: ' + p.relative_to(root).as_posix())
         if p.is_file() and p.suffix in {'.md', '.json'} and (include_brief or p.name != 'brief.md'):
-            _, canonical = records.target_path(root, str(p.relative_to(root)))
+            _, canonical = records.target_path(root, p.relative_to(root).as_posix())
             found.append(canonical)
     return found
 
@@ -534,7 +216,7 @@ def _iter_exam_files(root, include_brief=True):
 def _snapshot_exam_files(root):
     snapshot = {}
     for p in _iter_exam_files(root, include_brief=True):
-        snapshot[str(p.relative_to(root))] = records.digest(p.read_bytes())
+        snapshot[p.relative_to(root).as_posix()] = records.digest(p.read_bytes())
     return snapshot
 
 
@@ -603,6 +285,21 @@ class _HtmlIdCollector(HTMLParser):
             self.skip_depth -= 1
 
 
+def _normalize_local_href(base_dir, rel_href, *, path_mod=os.path):
+    """Resolve a forward-slash relative URL path against base_dir without resolving symlinks."""
+    if not isinstance(rel_href, str) or not rel_href or '\\' in rel_href or rel_href.startswith('/'):
+        raise ValueError('Local links must use forward-slash relative paths: ' + str(rel_href))
+    parts = [part for part in rel_href.split('/') if part and part != '.']
+    if any(path_mod.isabs(part) or path_mod.splitdrive(part)[0] for part in parts):
+        raise ValueError('Local links cannot include a drive or absolute path: ' + str(rel_href))
+    joined = path_mod.join(str(base_dir), *parts) if parts else str(base_dir)
+    return path_mod.normpath(joined)
+
+
+def _normalize_local_link(base_dir, rel_href):
+    return Path(_normalize_local_href(base_dir, rel_href))
+
+
 def _check_artifact_local_links(root, relative_path, html_text):
     extractor = _LocalLinkExtractor()
     extractor.feed(html_text)
@@ -625,7 +322,7 @@ def _check_artifact_local_links(root, relative_path, html_text):
             continue
         parsed = urlsplit(href)
         if parsed.scheme:
-            if parsed.scheme.lower() in {'http', 'https', 'mailto', 'data'}:
+            if parsed.scheme.lower() in {'http', 'https', 'mailto'}:
                 continue
             return 'Unsupported link scheme in ' + relative_path + ': ' + raw_href
         if parsed.netloc:
@@ -635,7 +332,10 @@ def _check_artifact_local_links(root, relative_path, html_text):
             continue
         if rel_part.startswith('/'):
             return 'Local links in ' + relative_path + ' must stay relative to the course directory: ' + raw_href
-        logical_target = Path(posixpath.normpath(posixpath.join(str(artifact_dir), rel_part)))
+        try:
+            logical_target = _normalize_local_link(artifact_dir, rel_part)
+        except ValueError:
+            return 'Local links in ' + relative_path + ' must stay relative to the course directory: ' + raw_href
         if not files.beneath(logical_target, root):
             return 'Local link escapes course directory in ' + relative_path + ': ' + raw_href
         for ancestor in (logical_target, *logical_target.parents):
@@ -644,7 +344,7 @@ def _check_artifact_local_links(root, relative_path, html_text):
             if ancestor.is_symlink():
                 return 'Local link cannot traverse symlinks in ' + relative_path + ': ' + raw_href
         if not logical_target.is_file() or not files.beneath(logical_target.resolve(), root.resolve()):
-            missing = str(logical_target.relative_to(root)) if files.beneath(logical_target, root) else str(logical_target)
+            missing = logical_target.relative_to(root).as_posix() if files.beneath(logical_target, root) else str(logical_target)
             return 'Broken local link in ' + relative_path + ': ' + raw_href + ' (target not generated: ' + missing + ')'
         if parsed.fragment and logical_target.suffix.lower() in {'.html', '.htm'}:
             key = str(logical_target)
@@ -657,7 +357,7 @@ def _check_artifact_local_links(root, relative_path, html_text):
                 id_cache[key] = collector.ids
             frag = unquote(parsed.fragment)
             if frag not in id_cache[key]:
-                target_rel = str(logical_target.relative_to(root)) if files.beneath(logical_target, root) else str(logical_target)
+                target_rel = logical_target.relative_to(root).as_posix() if files.beneath(logical_target, root) else str(logical_target)
                 return ('Broken local anchor in ' + relative_path + ': ' + raw_href
                         + ' (anchor #' + frag + ' not found in ' + target_rel
                         + '; use an existing id or link to the chapter page without #fragment)')
@@ -739,8 +439,12 @@ def begin_course(course_home, root=None, activity='setup', request=None, course_
     if activity not in ACTIVITIES:
         raise ValueError('Unsupported course activity')
     request = {} if request is None else request
-    if not isinstance(request, dict) or set(request) - {'sources', 'expected', 'material_ids', 'question_refs', 'source_policy', 'keep_checkpoint', 'allow_deferred_notes'}:
-        raise ValueError('Request uses sources, expected, material_ids, question_refs, keep_checkpoint, allow_deferred_notes and optional explicit source_policy')
+    if not isinstance(request, dict) or set(request) - {'sources', 'expected', 'material_ids', 'question_refs', 'source_policy', 'keep_checkpoint', 'allow_deferred_notes', 'round_token', 'review_ids'}:
+        raise ValueError('Request uses sources, expected, material_ids, question_refs, keep_checkpoint, round_token, review_ids, allow_deferred_notes and optional explicit source_policy')
+    review_ids = request.get('review_ids', [])
+    if (not isinstance(review_ids, list) or any(not isinstance(v, str) or not re.fullmatch(r'[\w.-]+', v)
+                                               for v in review_ids) or len(set(review_ids)) != len(review_ids)):
+        raise ValueError('review_ids must be a list of unique pending review IDs')
     allow_deferred_notes = request.get('allow_deferred_notes', False)
     if type(allow_deferred_notes) is not bool:
         raise ValueError('allow_deferred_notes must be a boolean')
@@ -750,7 +454,25 @@ def begin_course(course_home, root=None, activity='setup', request=None, course_
     if source_policy not in {'move', 'copy'}:
         raise ValueError('source_policy must be move or explicit copy')
     home = visible_home(course_home)
+    explicit_root = root is not None
     root, legacy_root, root_entry = resolve_delivery_root(home, root)
+    requested = root
+    root, round_info = records.active_round(root)
+    current_token = rounds.token(root)
+    if rounds.load_pointer(records.round_base(root)).get('last_chapter'):
+        if 'round_token' not in request:
+            raise records.StaleVersionError('After returning to the main course, pass round_token from status')
+    if request.get('round_token', current_token) != current_token:
+        raise records.StaleVersionError('Study round changed. Re-read status and start a new task.')
+    if explicit_root and requested != root:
+        raise records.StaleVersionError('Inactive task root. Use the current root from status.')
+    if round_info:
+        if legacy_root:
+            raise ValueError('Use the visible active study root')
+        if course_id and course_id.strip() != round_info['course']:
+            raise ValueError('Course identity mismatch')
+        course_id = round_info['course']
+
     has_manifest = (root / 'materials.json').is_file()
     legacy_no_manifest = (not has_manifest) and records.is_existing_course_root(root) and activity not in {'setup', 'intake'}
     existing_registry = None
@@ -802,9 +524,31 @@ def begin_course(course_home, root=None, activity='setup', request=None, course_
         raise ValueError('Receive a new raw batch through setup/intake before teaching; ordinary runs do not scan raw folders')
     excluded = (Path(root_entry),) if root_entry else ()
     batch = collect_sources(sources, root, materials or (home / '资料'), excluded=excluded) if sources else []
+    if has_manifest and course_id and course_id.strip() != existing_registry['course_id']:
+        raise ValueError('Course identity mismatch. Choose the correct directory or a separate course-home.')
+    if activity == 'setup' and not batch and has_manifest:
+        raise ValueError('No new batch. Use status to continue or restart for a fresh round.')
     if activity == 'setup' and not batch and not has_manifest:
         raise ValueError('Initial setup needs the supplied course material batch')
     expected_specs = [artifact_spec(root, x) for x in expected]
+    if round_info:
+        base = records.round_base(root)
+        registered = {e['path'] for e in (existing_registry or {}).get('entries', [])}
+        scope = round_info.get('source_scope', 'course')
+        for spec in expected_specs:
+            for source in spec['sources']:
+                path = Path(source['path'])
+                if files.output_tree(path, base) and not files.beneath(path, root):
+                    raise ValueError('Archived learning records cannot be used in this round')
+                if not files.beneath(path, root) and str(path) not in registered:
+                    if scope == 'registered' or (scope == 'directory' and
+                                                 (not materials or not files.beneath(path, materials))):
+                        raise ValueError('Source outside the selected edition. Register the correct version first.')
+        if activity == 'lesson' and not ids and any(
+                not any(not files.beneath(Path(src['path']), root) for src in spec['sources'])
+                for spec in expected_specs if spec['kind'] == 'lesson'):
+            raise ValueError('Declare current lesson material_ids or lesson source_paths before teaching')
+
     if len({e['path'] for e in expected_specs}) != len(expected_specs):
         raise ValueError('Duplicate expected artifact')
     kinds = {e['kind'] for e in expected_specs}
@@ -839,6 +583,8 @@ def begin_course(course_home, root=None, activity='setup', request=None, course_
         files.init_course(root, materials, course_id or home.name, declared, course_home=home if not legacy_root else None)
     with records.course_lock(root):
         records.check_pending(root)
+        if rounds.token(root) != current_token:
+            raise records.StaleVersionError('Round changed while preparing the task')
         question_refs = _parse_question_refs(root, raw_qrefs) if raw_qrefs else []
         feedback_bindings = _bind_feedback_question_refs(expected_specs, question_refs)
         exam_before = _snapshot_exam_files(root) if activity in {'setup', 'intake'} else {}
@@ -857,6 +603,11 @@ def begin_course(course_home, root=None, activity='setup', request=None, course_
             if registry['materials_root'] != str(materials):
                 raise ValueError('Existing material root differs; preserve and explicitly migrate it')
             available = {e['id']: e for e in registry['entries']}
+            registered_hashes = {e['path']: e['sha256'] for e in available.values()}
+            for spec in expected_specs:
+                for source in spec['sources']:
+                    if spec['freshness'] != 'reuse' and registered_hashes.get(source['path'], source['sha256']) != source['sha256']:
+                        raise ValueError('Relevant material changed. Register the new version before use.')
             if any(x not in available for x in ids):
                 raise ValueError('Unknown current-task material id')
             dependencies = []
@@ -881,7 +632,7 @@ def begin_course(course_home, root=None, activity='setup', request=None, course_
         run_seq = prev_seq + 1
         save_json(seq_path, {'seq': run_seq})
         run = uuid.uuid4().hex
-        plan = {'version': 1, 'run': run, 'seq': run_seq, 'activity': activity, 'started_at': now(), 'course_home': str(home),
+        plan = {'version': 1, 'round_token': current_token, 'run': run, 'seq': run_seq, 'activity': activity, 'started_at': now(), 'course_home': str(home),
                 'root': str(root), 'legacy_root': legacy_root, 'root_entry': root_entry,
                 'has_manifest': has_manifest_flag,
                 'keep_checkpoint': keep_checkpoint, 'allow_deferred_notes': allow_deferred_notes,
@@ -891,13 +642,14 @@ def begin_course(course_home, root=None, activity='setup', request=None, course_
                 'course_id': resolved_course_id,
                 'sources': batch, 'source_policy': source_policy, 'material_ids': ids,
                 'question_refs': question_refs, 'feedback_bindings': feedback_bindings, 'exam_before': exam_before,
+                'review_ids': review_ids,
                 'expected': expected_specs, 'registry_before': registry_sha,
                 'index_before': {p: records.digest(state_bytes(root / p)) for p in index_keys},
                 'portal_before': records.digest(state_bytes(home / PORTAL)), 'status': 'pending',
                 'dependencies': dependencies, 'material_dependencies': material_dependencies}
         save_json(private_path(root, run), plan)
     is_batch_activity = activity in {'setup', 'intake'} or bool(batch)
-    return {'run': run, 'root': str(root), 'materials_root': plan['materials_root'], 'inbox': inbox,
+    return {'run': run, 'root': str(root), 'round_token': current_token, 'round': files.effective_round(round_info, records.read_record(root, 'current.md')['content'] if round_info else None), 'materials_root': plan['materials_root'], 'inbox': inbox,
             'materials_access': 'read_only' if readonly_materials else 'writable',
             'external_materials': readonly_materials,
             'course_home': str(home), 'supplied_files': len(batch), 'sources': batch,
@@ -997,6 +749,9 @@ def inspect_artifact(root, spec, prior):
                 return None, error
         if path.suffix == '.html':
             page = math_text.StudentPage()
+            if records.require_active(root) and ('data-storage-key=' in text or spec['path'].startswith('quizzes/')):
+                if ('data-storage-key="' + records.storage_scope(root) + ':') not in text:
+                    return None, 'Re-render this page for the current study round: ' + spec['path']
             try:
                 page.feed(text)
                 page.close()
@@ -1026,6 +781,8 @@ def _verify_course(root, run, materials_only=False, checkpoint_draft=None):
         plan = json.loads(path.read_text(encoding='utf-8'))
         if plan.get('version') != 1 or plan.get('run') != run or plan.get('root') != str(root):
             raise ValueError('Delivery run does not match the selected course')
+        if plan.get('round_token', '1:original') != rounds.token(root):
+            raise records.StaleVersionError('Study round changed since begin')
         home = visible_home(plan['course_home'])
         has_manifest = plan.get('has_manifest', True)
         required_kinds = ({'lesson'} if (plan['activity'] == 'lesson' and plan.get('allow_deferred_notes'))
@@ -1096,7 +853,7 @@ def _verify_course(root, run, materials_only=False, checkpoint_draft=None):
             original = files.plain_path(source['path'])
             if not original.is_file() or files.sha_file(original) != source['sha256']:
                 errors.append('Current task source changed after begin: ' + source['path'])
-        question_refs = plan.get('question_refs', [])
+        question_refs = [dict(r) for r in plan.get('question_refs', [])]
         for ref in question_refs:
             _, target = records.target_path(root, ref['path'])
             if not target.is_file() or files.sha_file(target) != ref['sha256']:
@@ -1120,6 +877,9 @@ def _verify_course(root, run, materials_only=False, checkpoint_draft=None):
                 if error:
                     errors.append(error)
             cp_resume = files._extract_resume_summary(root, checkpoint=checkpoint_draft)
+            if check_checkpoint:
+                for missing in (cp_resume or {}).get('missing_links', []):
+                    errors.append('Missing resume file in current.md: ' + missing)
             for ba in (cp_resume or {}).get('broken_anchors') or []:
                 if not check_checkpoint and ba['path'] not in html_targets:
                     continue
@@ -1139,7 +899,20 @@ def _verify_course(root, run, materials_only=False, checkpoint_draft=None):
                 item['bound_question_refs'] = [{'id': r['id'], 'path': r['path']} for r in bound_refs]
                 bound_quiz_refs = [r for r in bound_refs if r['path'].startswith('quizzes/')]
                 raw_feedback = (root / item['path']).read_text(encoding='utf-8')
-                public_lines = list(_feedback_lines(raw_feedback))
+                has_unverified_or_legacy_quiz = any(
+                    r.get('legacy_quiz_version') or r.get('unverified_quiz_version') or not r.get('quiz_version')
+                    for r in bound_quiz_refs
+                )
+                if has_unverified_or_legacy_quiz:
+                    if any(line.strip().startswith('<!-- learning:') for line in learning_evidence.feedback_lines(raw_feedback)):
+                        errors.append('Invalid learning evidence in ' + item['path']
+                                      + ': legacy or unverified quiz feedback cannot record structured learning observations')
+                else:
+                    try:
+                        learning_evidence.observations(raw_feedback, bound_refs)
+                    except ValueError as exc:
+                        errors.append('Invalid learning evidence in ' + item['path'] + ': ' + str(exc))
+                public_lines = learning_evidence.answer_text(raw_feedback).splitlines()
                 fb_text = '\n'.join(public_lines)
                 if not any(line.strip() and not line.lstrip().startswith('#')
                            and not re.fullmatch(r'(?:[-*]\s+)?(?:\*{0,2}(?:测验版本(?:号)?|版本(?:号)?|quiz version)\*{0,2}\s*[:：]\s*)?`?quiz_version\s*=\s*[^`\s,;|)）\]】*]+`?\*{0,2}', line.strip(), re.IGNORECASE)
@@ -1380,13 +1153,28 @@ def _verify_course(root, run, materials_only=False, checkpoint_draft=None):
         batch_labels = _format_material_labels(analysis_materials)
         analysis_handoff = 'not_required'
         if needs_analysis:
-            brief = root / 'exam/brief.md'
-            brief_bytes = state_bytes(brief)
-            brief_digest = records.digest(brief_bytes)
-            brief_nonempty = bool(brief_bytes and brief.read_text(encoding='utf-8').strip())
-            brief_changed = brief_nonempty and brief_digest != exam_before.get('exam/brief.md', 'absent')
-            brief_prior = brief_nonempty and _covers_material_versions(prior.get('exam/brief.md'), brief_digest, analysis_materials)
-            brief_declared, brief_substance, brief_decl_err = exam_provenance.inspect_exam_file(brief) if brief_nonempty else ({}, False, None)
+            brief_decl_err = None
+            brief_bytes = None
+            brief_nonempty = False
+            brief_changed = False
+            brief_prior = False
+            brief_declared, brief_substance = {}, False
+            try:
+                _, brief = records.target_path(root, 'exam/brief.md')
+            except ValueError as exc:
+                brief = root / 'exam/brief.md'
+                brief_decl_err = str(exc)
+            else:
+                brief_bytes = state_bytes(brief)
+                brief_digest = records.digest(brief_bytes)
+                if brief_bytes:
+                    brief_declared, brief_substance, brief_decl_err = exam_provenance.inspect_exam_file(brief)
+                    if brief_decl_err is None:
+                        brief_nonempty = bool(brief_bytes.decode('utf-8').strip())
+                    else:
+                        brief_nonempty = True
+                    brief_changed = brief_nonempty and brief_digest != exam_before.get('exam/brief.md', 'absent')
+                    brief_prior = brief_nonempty and _covers_material_versions(prior.get('exam/brief.md'), brief_digest, analysis_materials)
             brief_missing = [m for m in analysis_materials if brief_declared.get(m['id']) != m['sha256']]
             brief_covers = (
                 brief_nonempty and brief_decl_err is None and brief_substance
@@ -1404,7 +1192,7 @@ def _verify_course(root, run, materials_only=False, checkpoint_draft=None):
                 except ValueError as exc:
                     detail_errors.append(str(exc))
             for p in details:
-                rel = str(p.relative_to(root))
+                rel = p.relative_to(root).as_posix()
                 d_bytes = state_bytes(p)
                 d_digest = records.digest(d_bytes)
                 if not d_bytes:
@@ -1461,7 +1249,7 @@ def _verify_course(root, run, materials_only=False, checkpoint_draft=None):
                         (p, 'analysis_detail', covered_by_p) for p, covered_by_p in contributing_details
                     ]
                     for candidate, kind, covered_mats in candidate_specs:
-                        relative = str(candidate.relative_to(root))
+                        relative = candidate.relative_to(root).as_posix()
                         versions_for_item = _material_version_entries(covered_mats)
                         existing_item = next((e for e in artifacts if e['path'] == relative), None)
                         if existing_item is not None:
@@ -1487,13 +1275,20 @@ def _verify_course(root, run, materials_only=False, checkpoint_draft=None):
         }] if needs_analysis else [])
         deferred_notes = []
         if not materials_only:
+            still_pending = set(_pending_lessons(root, prior))
             for item in artifacts:
                 if item['kind'] == 'lesson' and (plan.get('allow_deferred_notes')
-                                                 or prior.get(item['path'], {}).get('deferred_notes')):
+                                                 or item['path'] in still_pending):
                     item['deferred_notes'] = True
             deferred_notes = _pending_lessons(root, {**prior, **{a['path']: a for a in artifacts}})
             for lesson in deferred_notes:
                 pending.append({'id': lesson, 'path': lesson, 'reason': '待补章笔记，合入本课对应版本后复核'})
+        review_checks = {}
+        if not materials_only and (check_checkpoint or plan.get('review_ids')):
+            cues = files.extract_study_cues(root, checkpoint=checkpoint_draft)
+            review_checks = {entry['id']: entry['text'] for entry in cues['revisit_entries'] if entry.get('id')}
+            for missing_id in sorted(set(plan.get('review_ids', [])) - set(review_checks)):
+                errors.append('Missing pending review ' + missing_id + ' in active checkpoint or study plan')
         external_materials = _is_external_materials(plan)
         report = {'run': run, 'run_seq': plan.get('seq', 0), 'activity': plan['activity'], 'checked_at': now(),
                   'verification_phase': 'material_handoff' if materials_only else 'full_delivery', 'root': str(root),
@@ -1503,6 +1298,9 @@ def _verify_course(root, run, materials_only=False, checkpoint_draft=None):
                   'external_materials': external_materials,
                   'status': 'incomplete' if errors else ('verified_with_pending' if pending else 'verified'),
                   'archive_status': archive_status, 'analysis_handoff': analysis_handoff,
+                  'after_returns': {k: v['branch'] for k, v in
+                                    rounds.load_pointer(records.round_base(root)).get('transfers', {}).items()},
+                  'review_ids_checked': sorted(review_checks), 'review_checks': review_checks,
                   'errors': errors, 'pending': pending, 'materials_checked': materials_checked,
                   'question_refs_checked': question_refs,
                   'artifacts_checked': artifacts, 'checked_supplied_files': len(plan['sources']),
@@ -1599,6 +1397,7 @@ def _rebase_verified_nav(root, path, plan, index_keys, include_portal=False):
 
 def verify_course(root, run, materials_only=False):
     root = files.resolve_record_root(root)
+    records.require_active(root)
     report = _verify_course(root, run, materials_only)
     if materials_only and not report['errors']:
         path = private_path(root, run)
@@ -1671,8 +1470,8 @@ def publish_portal(plan, root):
     target = files.plain_path(home / PORTAL)
     expected = plan['portal_before']
     entry_base = Path(plan['root_entry']) if plan.get('root_entry') and files.beneath(Path(plan['root_entry']), home) else root
-    index = quote(os.path.relpath(entry_base / 'index.html', home), safe='/')
-    receipt = quote(os.path.relpath(entry_base / 'delivery.md', home), safe='/')
+    index = files.relative_url(entry_base / 'index.html', home)
+    receipt = files.relative_url(entry_base / 'delivery.md', home)
     if _is_external_materials(plan):
         mat_root_str = str(Path(plan['materials_root']))
         source_card = (
@@ -1681,7 +1480,7 @@ def publish_portal(plan, root):
         )
     elif plan.get('has_manifest', True):
         inbox_path = str(Path(plan['materials_root']) / 'inbox')
-        inbox = quote(os.path.relpath(inbox_path, home), safe='/')
+        inbox = files.relative_url(inbox_path, home)
         source_card = (
             '<div class="portal-item"><span class="item-label">新增课程资料投递箱</span>'
             '<a href="' + escape(inbox, quote=True) + '" class="portal-link">' + escape(inbox_path) + '</a></div>'
@@ -1746,7 +1545,7 @@ def verify_portal_links(portal, root, plan):
     logical_index = None
     for href in re.findall(r'<a\s+href="([^"]+)"', portal_html):
         rel = unquote(unescape(href))
-        logical = Path(posixpath.normpath(posixpath.join(str(portal.parent), rel)))
+        logical = _normalize_local_link(portal.parent, rel)
         if logical.name == 'delivery.md':
             if logical.parent.resolve() != root.resolve():
                 raise ValueError('Broken course portal delivery link: ' + rel + ' -> ' + str(logical))
@@ -1764,7 +1563,7 @@ def verify_portal_links(portal, root, plan):
         if not match:
             continue
         rel_target = unquote(unescape(match.group(1)))
-        logical_target = Path(posixpath.normpath(posixpath.join(str(logical_index.parent), rel_target)))
+        logical_target = _normalize_local_link(logical_index.parent, rel_target)
         if not logical_target.is_file():
             raise ValueError('Broken index link from course portal: ' + rel_target + ' -> ' + str(logical_target))
     return logical_index
@@ -1787,7 +1586,7 @@ def _verify_index_html_links(index_html, logical_index, root, report, link_base)
         if not match:
             continue
         rel_target = unquote(unescape(match.group(1)))
-        logical_target = Path(posixpath.normpath(posixpath.join(str(logical_index.parent), rel_target)))
+        logical_target = _normalize_local_link(logical_index.parent, rel_target)
         if not logical_target.is_file():
             raise ValueError('Broken index link from course portal: ' + rel_target + ' -> ' + str(logical_target))
     resume_match = re.search(r'<section class="resume-card"[^>]*>.*?</section>', index_html, re.DOTALL)
@@ -1799,7 +1598,7 @@ def _verify_index_html_links(index_html, logical_index, root, report, link_base)
             if parsed.scheme or parsed.netloc or not parsed.path:
                 continue
             rel_path = unquote(parsed.path)
-            logical_target = Path(posixpath.normpath(posixpath.join(str(logical_index.parent), rel_path)))
+            logical_target = _normalize_local_link(logical_index.parent, rel_path)
             if not logical_target.is_file():
                 raise ValueError('Broken resume link in index.html: ' + decoded + ' -> ' + str(logical_target))
             if parsed.fragment and logical_target.suffix.lower() in {'.html', '.htm'}:
@@ -2011,11 +1810,20 @@ def _publish_or_preserve_failure(root, path, plan, report):
         save_json(path, current_plan)
 
 
+def _check_published_reviews(page, report):
+    for key, text in report.get('review_checks', {}).items():
+        if escape(text) not in page:
+            raise ValueError('Pending review missing from course index: ' + key)
+
+
 def finish_course(root, run, checkpoint_draft=None):
     root = files.resolve_record_root(root)
     draft_sha = None
+    records.require_active(root)
     path = private_path(root, run)
     plan_for_check = json.loads(path.read_text(encoding='utf-8'))
+    if plan_for_check.get('round_token', '1:original') != rounds.token(root):
+        raise records.StaleVersionError('Study round changed since begin')
     old_receipt = records.read_record(root, 'delivery.json')['content']
     committed = _parse_receipt_dict(old_receipt)
     run_receipt = _read_run_receipt(root, run)
@@ -2039,11 +1847,11 @@ def finish_course(root, run, checkpoint_draft=None):
         report = verify_course(root, run)
     else:
         plan = plan_for_check
-        if (plan['activity'] != 'feedback' or not isinstance(checkpoint_draft, str)
+        if (plan['activity'] not in {'practice', 'feedback'} or not isinstance(checkpoint_draft, str)
                 or not checkpoint_draft.strip()
                 or plan.get('keep_checkpoint')
                 or not any(e['kind'] == 'checkpoint' for e in plan['expected'])):
-            raise ValueError('A nonempty checkpoint draft is only supported for a feedback run with current.md (and keep_checkpoint=false)')
+            raise ValueError('A nonempty checkpoint draft is only supported for a practice or feedback run with current.md (and keep_checkpoint=false)')
         stripped_draft = re.sub(r'<!--.*?-->', '', checkpoint_draft, flags=re.DOTALL)
         if exam_provenance.is_placeholder_text(stripped_draft) or not exam_provenance.has_markdown_substance(checkpoint_draft):
             raise ValueError('Placeholder checkpoint draft is not a valid delivery: current.md')
@@ -2054,7 +1862,7 @@ def finish_course(root, run, checkpoint_draft=None):
         if prior_cp_sha:
             if draft_sha != prior_cp_sha:
                 raise ValueError(
-                    'This feedback run already committed its checkpoint draft; '
+                    'This run already committed its checkpoint draft; '
                     're-running a completed run can only re-verify the original delivery (start a new run for a different checkpoint)'
                 )
             already_committed_cp = True
@@ -2107,6 +1915,8 @@ def finish_course(root, run, checkpoint_draft=None):
         index = (root / 'index.html').read_text(encoding='utf-8')
         verified_index = verify_portal_links(portal, root, plan)
         _verify_index_html_links(index, verified_index, root, report, link_base)
+        if checkpoint_draft is None or already_committed_cp:
+            _check_published_reviews(index, report)
         for required in index_keys:
             if not (root / required).is_file() or (root / required).stat().st_size == 0:
                 raise ValueError('Missing visible course navigation: ' + required)
@@ -2137,6 +1947,7 @@ def finish_course(root, run, checkpoint_draft=None):
             staged_index = next((u['content'] for u in staged_updates if u['path'] == 'index.html'), None)
             if staged_index is not None:
                 _verify_index_html_links(staged_index, verified_index, root, report, link_base)
+                _check_published_reviews(staged_index, report)
             checkpoint_item = next(item for item in report['artifacts_checked'] if item['kind'] == 'checkpoint')
             staged_updates.append({'path': 'current.md', 'expected': checkpoint_item['sha256'], 'content': checkpoint_draft})
         except (OSError, ValueError) as exc:
@@ -2485,7 +2296,9 @@ def _build_recovery_spec(kind, script_name, argv_tail, decision):
 
 def course_status(root_arg):
     """Return a lightweight, strictly read-only course status snapshot without scanning or hashing raw materials."""
-    root = files.resolve_record_root(root_arg)
+    root = files.resolve_snapshot_root(root_arg)
+    root, round_info = records.active_round(root)
+    pointer = rounds.load_pointer(records.round_base(root))
     if not root.is_dir():
         raise ValueError('Course root does not exist: ' + str(root))
     records.check_visible_root(root)
@@ -2579,9 +2392,13 @@ def course_status(root_arg):
         except (OSError, ValueError) as exc:
             core_files[rel] = {'exists': False, 'sha256': 'absent'}
             warnings.append('Core file check failed for ' + rel + ': ' + str(exc))
+    if not current_text or not current_text.strip():
+        warnings.append('Missing active checkpoint. Do not restore older progress automatically.')
     active_teaching_constraints = _extract_teaching_constraints(files.active_checkpoint(current_text))
     study_cues = files.extract_study_cues(root, checkpoint=current_text)
     resume_check = files._extract_resume_summary(root, checkpoint=current_text)
+    missing_resume_files = (resume_check or {}).get('missing_links', [])
+    warnings.extend('Missing resume file: ' + path for path in missing_resume_files)
     broken_resume_anchors = list((resume_check or {}).get('broken_anchors') or [])
     for ba in broken_resume_anchors:
         warnings.append(
@@ -2593,10 +2410,11 @@ def course_status(root_arg):
     has_manifest = False
     manifest_valid = False
     manifest_sha256 = 'absent'
-    course_id = None
+    course_id = (round_info or {}).get('course')
     materials_root = None
     materials_access = None
     external_readonly_materials = False
+    missing_material_ids = []
     entry_count = 0
     unclassified_ids = []
     unmapped_chapter_ids = []
@@ -2612,6 +2430,8 @@ def course_status(root_arg):
             manifest_sha256 = records.digest(manifest_raw)
             reg = json.loads(manifest_raw.decode('utf-8'))
             files.validate_registry(reg)
+            if round_info and reg['course_id'] != round_info['course']:
+                raise ValueError('Active round course identity differs from its registry')
             manifest_valid = True
             course_id = reg['course_id']
             materials_root = reg['materials_root']
@@ -2619,6 +2439,15 @@ def course_status(root_arg):
             materials_access = 'read_only' if external_readonly_materials else 'writable'
             entries = reg['entries']
             entry_count = len(entries)
+            for entry in entries:
+                try:
+                    exists = files.plain_path(entry['path']).is_file()
+                except (ValueError, OSError):
+                    exists = False
+                if not exists:
+                    missing_material_ids.append(entry['id'])
+            if missing_material_ids:
+                warnings.append('Missing registered materials: ' + ', '.join(missing_material_ids))
             unclassified_ids = [e['id'] for e in entries if e.get('category') == 'unclassified']
             unmapped_chapter_ids = [e['id'] for e in entries if not e.get('chapters')]
             exam_entries = [e for e in entries if e.get('category') in {'exams', 'exercises', 'solutions'}]
@@ -2774,6 +2603,8 @@ def course_status(root_arg):
         suggested_actions.append('Run exam-analysis to update exam/brief.md and internal evidence for: ' + label)
     if side_notes:
         suggested_actions.append('Check side-notes/ (' + str(len(side_notes)) + ' file(s)) against current.md for unprocessed items')
+    if missing_material_ids or missing_resume_files:
+        suggested_actions.append('Check the source for the next lesson before resuming. Never infer progress from a missing file.')
     if broken_resume_anchors:
         suggested_actions.append(
             'Fix broken resume anchor(s) in current.md: ' + ', '.join(ba['href'] for ba in broken_resume_anchors)
@@ -2812,6 +2643,17 @@ def course_status(root_arg):
         'inbox': inbox,
         'core_files': core_files,
         'current_sha256': core_files['current.md']['sha256'],
+        'round': files.effective_round(round_info, current_text),
+        'round_token': pointer.get('generation') or str(pointer['sequence']) + ':' + pointer['active'],
+        'chapter_handoffs': pointer.get('transfers', {}),
+        'revisit_count': len(study_cues['revisit_items']),
+        'active_round': root.name if round_info else 'original',
+        'last_restudied_chapter': pointer.get('chapter_name'),
+        'where': (resume_check or {}).get('where', ''),
+        'next_step': (resume_check or {}).get('next_step', ''),
+        'missing_material_ids': missing_material_ids,
+        'missing_resume_files': missing_resume_files,
+        'revisit_entries': study_cues['revisit_entries'],
         'active_teaching_constraints': active_teaching_constraints,
         'deferred_notes': deferred_notes,
         'revisit_items': study_cues['revisit_items'],
@@ -2841,12 +2683,42 @@ def main():
         if action == 'verify':
             p.add_argument('--materials-only', action='store_true', help='Verify the received batch before handing it to teaching/analysis')
         else:
-            p.add_argument('--checkpoint-draft', help='Markdown draft to publish with a fully verified feedback receipt')
+            p.add_argument('--checkpoint-draft', help='Markdown draft to publish with a fully verified practice or feedback receipt')
+    for action in ('restart', 'return-main'):
+        cmd = sub.add_parser(action)
+        cmd.add_argument('--course-home', required=True)
+        cmd.add_argument('--root')
+        cmd.add_argument('--course')
+        cmd.add_argument('--expected-round')
+        if action == 'restart':
+            cmd.add_argument('--chapter')
+            cmd.add_argument('--start')
+            cmd.add_argument('--edition')
+            cmd.add_argument('--materials-root')
+            cmd.add_argument('--material-id', dest='material_ids', action='append')
+            cmd.add_argument('--preference', dest='preferences', action='append', default=[])
+            cmd.add_argument('--mode', choices=rounds.MODES, default='系统精讲')
+            cmd.add_argument('--pace', choices=rounds.PACES, default='按当前要求')
+    purge = sub.add_parser('purge-archive', help='Preview an inactive archive. Erase only with a matching inventory digest.')
+    purge.add_argument('--root', required=True)
+    purge.add_argument('--archive', required=True)
+    purge.add_argument('--erase-digest')
+    evidence = sub.add_parser('evidence', help='Describe verified observations from the active round')
+    evidence.add_argument('--root', required=True)
+    evidence.add_argument('--student', action='store_true', help='Show a readable summary and one next step')
+    evidence.add_argument('--goal', help='Limit the student summary to this exact learning goal')
     status_cmd = sub.add_parser('status', help='Read-only course snapshot without scanning or hashing materials')
     status_cmd.add_argument('--root', required=True)
     args = parser.parse_args()
     try:
-        if args.command == 'begin':
+        if args.command in ('restart', 'return-main'):
+            opts = vars(args).copy()
+            opts['home'] = opts.pop('course_home')
+            opts['return_main'] = opts.pop('command') == 'return-main'
+            report = rounds.restart(**opts)
+        elif args.command == 'purge-archive':
+            report = rounds.purge_archive(args.root, args.archive, args.erase_digest)
+        elif args.command == 'begin':
             if args.request_json:
                 raw_req = sys.stdin.read() if args.request_json == '-' else Path(args.request_json).read_text(encoding='utf-8')
                 request = json.loads(raw_req)
@@ -2856,6 +2728,16 @@ def main():
                                   args.materials_root, args.source_root)
         elif args.command == 'verify':
             report = verify_course(args.root, args.run, args.materials_only)
+        elif args.command == 'evidence':
+            if args.goal is not None:
+                if not args.student:
+                    raise ValueError('--goal requires --student')
+                if not args.goal.strip():
+                    raise ValueError('--goal requires a nonempty learning goal')
+            report = learning_evidence.report(args.root)
+            if args.student:
+                print(learning_evidence.student_report(report, args.goal.strip() if args.goal is not None else None))
+                return
         elif args.command == 'status':
             report = course_status(args.root)
         else:

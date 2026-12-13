@@ -130,7 +130,11 @@ def _copy_exclusive_with_journal(donor, dest, digest, on_state=None):
             shutil.copyfileobj(incoming, stream, 1024 * 1024)
             stream.flush()
             os.fsync(stream.fileno())
-        shutil.copystat(donor, tmp_path)
+        try:
+            st = donor.stat()
+            os.utime(tmp_path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        except OSError:
+            pass
         if file_hash(tmp_path) != digest:
             raise ValueError('Donor changed while staging exclusive copy')
         tmp_id = identity(tmp_path)
@@ -199,7 +203,11 @@ def publish_target(source, target, digest, copy=False, stage=None, on_target_cre
                     shutil.copyfileobj(incoming, stream, 1024 * 1024)
                     stream.flush()
                     os.fsync(stream.fileno())
-                shutil.copystat(source, tmp_path)
+                try:
+                    st = source.stat()
+                    os.utime(tmp_path, ns=(st.st_atime_ns, st.st_mtime_ns))
+                except OSError:
+                    pass
                 if file_hash(tmp_path) != digest:
                     raise ValueError('Source changed while copying to material stage')
                 os.replace(tmp_path, stage)

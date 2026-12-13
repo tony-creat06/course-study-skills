@@ -693,6 +693,7 @@ details.answer > summary { inline-size: fit-content; }
   text-align: start;
 }
 .nq-opt-btn:hover { background: transparent; }
+.nq-opt-btn:disabled { background: transparent; border: 0; color: var(--ink); opacity: 1; cursor: default; }
 .nq-opt:hover:not([data-locked="true"]) { border-color: var(--green); background: var(--surface); }
 .nq-key {
   flex: 0 0 auto;
@@ -891,13 +892,13 @@ details.answer > summary { inline-size: fit-content; }
   h3 { font-size: 12.5pt; }
   h1, h2, h3, h4 { color: #111; break-after: avoid; }
   p, li { orphans: 3; widows: 3; }
-  .reading-progress, .toolbar, #reading-tools, .sidebar, .back-to-top, .ref-peek, .tutor-ask-btn, .tutor-prompt-fallback, .view-panel[data-panel="summary"], .view-panel[data-panel="recall"], .view-panel[data-panel="quiz"] { display: none !important; }
+  .skip-link, .reading-progress, .toolbar, #reading-tools, .sidebar, .back-to-top, .ref-peek, .tutor-ask-btn, .tutor-prompt-fallback, .view-panel[data-panel="summary"], .view-panel[data-panel="recall"], .view-panel[data-panel="quiz"] { display: none !important; }
   .page-layout { display: block; }
   .view-panel[data-panel="full"], .view-panel[data-panel="full"][hidden], .note-section[hidden] { display: block !important; }
   .note-section, .summary-section { break-inside: auto; border: 0; padding-block-start: 0; }
   .note-section + .note-section { margin-block-start: 1.8rem; }
   .equation, .numbered-equation, figure, tr { break-inside: avoid; }
-  .equation, .numbered-equation { border: 0; background: transparent; padding: 0.35rem 0; }
+  .equation, .numbered-equation { border: 0; background: transparent; padding: 0.35rem 0; overflow: visible; }
   .term-index { margin-block-start: 1.8rem; }
   .term-index > details > summary { color: #111; }
   .term-index td { min-inline-size: 0; }
@@ -918,3 +919,13 @@ details.answer > summary { inline-size: fit-content; }
 .parameter-plot label { display: block; margin-top: 1rem; font-weight: 600; }
 .parameter-plot input { display: block; width: 100%; accent-color: var(--green); }
 @media print { .parameter-plot input { display: none; } }
+
+.parameter-plot .plot-predict { padding: .75rem 1rem; border-inline-start: .22rem solid var(--green); background: var(--green-soft); border-radius: .3rem; }
+.parameter-plot .plot-explain { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: .8rem; }
+.parameter-plot .plot-explain summary { color: var(--green-ink); font-weight: 650; cursor: pointer; }
+.parameter-plot [data-comparison] { color: var(--muted); font-size: .92em; }
+
+.trajectory-plot { margin: 1.4rem 0; padding: 1rem; border-block: 1px solid var(--line); break-inside: avoid; }
+.trajectory-plot svg { display: block; color: var(--green-ink); width: min(100%, 22rem); margin: auto; }
+.trajectory-plot .plot-x { text-align: center; }
+.trajectory-plot .plot-predict { border-inline-start: .22rem solid var(--green); padding-inline-start: .8rem; }

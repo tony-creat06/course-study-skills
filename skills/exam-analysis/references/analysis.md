@@ -1,12 +1,14 @@
 # 分析数据与统计
 
+完整范围至少有一题。相同原卷哈希（未提供哈希时按同年同类同来源）只统计一次，分段录入先合并。部分条目没有哈希或定位时也要与同来源交叉核对。遇到疑似重复先核对原文，不要编造新 ID 或定位绕过检查。同一合订本的不同试卷分别写清唯一的 `paper_locator`，如卷名和页码范围。
+
 先阅读原题，再填结构化数据。此脚本解决可重复计数，不替代语义理解、视觉核对或考试预测。
 
-输入JSON的`papers`为列表，可选顶层`materials`（`[{"id":"M-...","sha256":"<64位小写SHA256>"}]`）或每卷的`material_id`与`material_sha256`声明实际纳入分析的归档资料版本，`summarize_exam.py` 会校验并在输出 `exam/summary.json` 中汇总为顶层 `materials`（**与习题/真题成对的独立官方解答 PDF**，如 `Sheet1_Solutions.pdf`，不单拆成一套空题卷，直接把它的 `{id, sha256}` 写入顶层 `materials` 数组及 `exam/brief.md`/`exam/profile.md` 的来源注释即可）。每卷含`id`、`exam_year`（实际考试年，可null）、`kind`（real/mock/practice）、`source`（路径与版本说明）、`scope_complete`（是否已完成所声明全卷范围的分析）、`all_questions_required`（true/false/null）和`questions`。每大题含`number`、`primary_topic`（未知null）、`parts`；每小问含`label`、`marks`（未知null）、`topics`（实际所测能力对应的主题）、`source_page`（从1开始的PDF页码，可null）；可加`abilities`能力列表与题干、命令动词等字段。题干/解析可保存在同记录的额外字段，不丢弃原意、图示位置或父题条件。
+输入JSON的`papers`为列表，可选顶层`materials`（`[{"id":"M-...","sha256":"<64位小写SHA256>"}]`）或每卷成对声明`material_id`与`material_sha256`（两者须同时提供）声明实际纳入分析的归档资料版本，`summarize_exam.py` 会校验并在输出 `exam/summary.json` 中汇总为顶层 `materials`（**与习题/真题成对的独立官方解答 PDF**，如 `Sheet1_Solutions.pdf`，不单拆成一套空题卷，直接把它的 `{id, sha256}` 写入顶层 `materials` 数组及 `exam/brief.md`/`exam/profile.md` 的来源注释即可）。每卷含`id`、`exam_year`（实际考试年，可null）、`kind`（real/mock/practice）、`source`（路径与版本说明）、`scope_complete`（是否已完成所声明全卷范围的分析）、`all_questions_required`（true/false/null）和`questions`。每大题含`number`、`primary_topic`（未知null）、`parts`；每小问含`label`、`marks`（未知null）、`topics`（实际所测能力对应的主题）、`source_page`（从1开始的PDF页码，可null）；可加`abilities`能力列表与题干、命令动词等字段。题干/解析可保存在同记录的额外字段，不丢弃原意、图示位置或父题条件。
 
 ```text
 python3 <study-planner>/scripts/course_records.py read-set --root <课程目录> --paths exam/items.json exam/profile.md exam/summary.json exam/brief.md
-python3 <exam-analysis>/scripts/summarize_exam.py --input <课程外暂存的新题目记录.json> --output <课程外暂存的新统计.json>
+python3 <exam-analysis>/scripts/summarize_exam.py --input <课程外暂存的新题目记录.json或-> --output <课程外暂存的新统计.json>
 python3 <study-planner>/scripts/course_records.py bundle --root <课程目录> --role analyst --body-file <关联分析更新.json>
 ```
 

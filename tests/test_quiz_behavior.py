@@ -75,6 +75,27 @@ function runScenario(fn) {
 
 const scenario = process.argv[1];
 const scenarios = {
+  reset_preserves_exposure_and_erase_is_unknown() {
+    for (const erase of [true, false]) {
+      const store = new Map();
+      runPage(payload.tree, payload.script, store, ({document, windowObj}) => {
+        document.querySelector('[data-qid="q-decay-const"] [data-opt-id="B"] [data-opt-btn]').click();
+        windowObj.confirm = () => true;
+        document.getElementById(erase ? "erase-progress" : "reset-progress").click();
+      });
+      runPage(payload.tree, payload.script, store, ({document}) => {
+        document.querySelector('[data-qid="q-decay-const"] [data-opt-id="A"] [data-opt-btn]').click();
+        document.querySelector("[data-open-summary]").click();
+        document.querySelector("[data-copy-feedback]").click();
+        const feedback = document.querySelector("[data-feedback-textarea]").value;
+        assert.strictEqual(document.querySelector('[data-stat-kind="first_independent_auto"] .stat-value').textContent, "0");
+        assert.strictEqual(feedback.includes("history_unknown=true"), erase);
+        assert.strictEqual(feedback.includes("reproduction=true"), !erase);
+        assert.strictEqual(feedback.includes("first_attempt="), !erase);
+      });
+    }
+  },
+
   abandon_retry_after_reload() {
     const store = new Map();
     runPage(payload.tree, payload.script, store, ({document}) => {
@@ -315,7 +336,7 @@ const scenarios = {
       q1.querySelector('[data-opt-id="B"] [data-opt-btn]').click();
       q1.querySelector("[data-copy-tutor-prompt]").click();
       const prompt = q1.querySelector("[data-tutor-fallback]").value;
-      assert.ok(prompt.includes("$course-study"));
+      assert.ok(prompt.includes("请用 course-study"));
       assert.ok(prompt.includes("混淆衰变常数与半衰期"));
 
       document.querySelector('[data-status-filter="unanswered"]').click();
@@ -394,6 +415,25 @@ const scenarios = {
       assert.strictEqual(getPrintCallMode(), "solutions");
     });
   },
+  feedback_uses_answered_denominator_and_next_step() {
+    runScenario(({ document }) => {
+      const q = document.querySelector('[data-qid="q-decay-const"]');
+      q.querySelector('[data-opt-id="B"] [data-opt-btn]').click();
+      document.querySelector("[data-open-summary]").click();
+      const text = document.querySelector("[data-topic-breakdown]").textContent;
+      assert.ok(text.includes("0/1 首次独立对") && text.includes("未作答") && !text.includes("0/2"), text);
+      const note = document.querySelector("[data-summary-note]").textContent;
+      assert.ok(note.includes("第 1 题"), note);
+      const jump = document.querySelector("[data-review-correction]");
+      assert.strictEqual(jump.hidden, false);
+      jump.click();
+      assert.strictEqual(q.hidden, false);
+      assert.strictEqual(document.getElementById("diagnostic-summary").hidden, true);
+      document.querySelector('[data-mode-choice="exam"]').click();
+      document.querySelector("[data-open-summary]").click();
+      assert.ok(jump.hidden && !jump.dataset.targetId && !jump.textContent.includes("第 1 题"));
+    });
+  },
   retry_reproduction_not_counted_as_independent() {
     runScenario(({ document }) => {
       const q1 = document.querySelector('[data-qid="q-decay-const"]');
@@ -456,7 +496,8 @@ const scenarios = {
       assert.strictEqual(q1.querySelector("[data-exam-prelocked-note]").hidden, false);
 
       const topicText = document.querySelector("[data-topic-breakdown]").textContent;
-      assert.ok(topicText.includes("0/1 首次独立对"), topicText);
+      assert.ok(topicText.includes("1 未作答或未提交"), topicText);
+      assert.ok(!topicText.includes("0/1 首次独立对"), topicText);
       assert.ok(topicText.includes("1 先前练习锁定"), topicText);
 
       document.querySelector("[data-copy-feedback]").click();
@@ -1203,6 +1244,91 @@ const scenarios = {
       assert.ok(!q1Line.includes("retry_count="), "Never-attempted starred question must not get bogus retry_count: " + q1Line);
     });
   },
+
+  audit_fixes_filters_retry_exposure_and_timer_guards() {
+    // 1) "未答" filter does not hide multi_select / short_answer mid-input in practice or exam mode.
+    runPage(payload.tree, payload.script, new Map(), ({ document }) => {
+      document.querySelector('[data-status-filter="unanswered"]').click();
+      const q2 = document.querySelector('[data-qid="q-conditions"]');
+      const q3 = document.querySelector('[data-type="short_answer"]');
+      document.querySelector('[data-nav-qid="q-conditions"]').click();
+      q2.querySelector('[data-opt-id="A"] [data-opt-btn]').click();
+      assert.strictEqual(q2.hidden, false, "Multi-select must stay visible before submit under unanswered filter");
+      document.querySelector(`[data-nav-qid="${q3.dataset.qid}"]`).click();
+      const ta = q3.querySelector("[data-sa-input]");
+      ta.value = "N";
+      ta.dispatchEvent("input");
+      assert.strictEqual(q3.hidden, false, "Short-answer must stay visible while typing under unanswered filter");
+
+      // 2-option single_choice answered correctly still exposes "展开其余选项分析".
+      document.querySelector('[data-status-filter="all"]').click();
+      document.querySelector('[data-nav-qid="q-decay-const"]').click();
+      const q1 = document.querySelector('[data-qid="q-decay-const"]');
+      q1.querySelector('[data-opt-id="A"] [data-opt-btn]').click();
+      assert.strictEqual(q1.querySelector("[data-extra-rationales]").hidden, false, "2-option single_choice must expose distractor rationale button");
+    });
+
+    // 2) restartQuiz(false) preserves flashcardsViewed/notesOpened/solutionsPrinted and repeated resets don't inflate retryCount.
+    runPage(payload.tree, payload.script, new Map(), ({ document, windowObj }) => {
+      document.querySelector('[data-studio-tab="flashcards"]').click();
+      document.querySelector("[data-fc-flip]").click();
+      document.querySelector('[data-studio-tab="quiz"]').click();
+      document.getElementById("print-quiz").click();
+      windowObj.dispatchEvent("afterprint");
+      document.getElementById("reset-progress").click();
+      document.getElementById("reset-progress").click();
+      document.querySelector('[data-qid="q-decay-const"] [data-opt-id="A"] [data-opt-btn]').click();
+      document.querySelector("[data-open-summary]").click();
+      assert.strictEqual(document.querySelector('[data-stat-kind="first_independent_auto"] .stat-value').textContent, "0");
+      document.querySelector("[data-copy-feedback]").click();
+      const fb = document.querySelector("[data-feedback-textarea]").value;
+      assert.ok(fb.includes("解析接触记录：已触发打印解析版"), fb);
+      assert.ok(fb.includes("flashcards_viewed=true"), fb);
+      assert.ok(!fb.includes("retry_count="), "Unrevealed resets must not inflate retry_count: " + fb);
+    });
+
+    // 3) Active exam hides & blocks [data-retry-all]; practice paused timer resets cleanly on entering exam;
+    //    locked exam disables timer toggle; retry-missed exit restores submitted exam overtime/timer.
+    runPage(payload.tree, payload.script, new Map(), ({ document, tickIntervals }) => {
+      document.querySelector("[data-timer-toggle]").click();
+      tickIntervals(5);
+      document.querySelector("[data-timer-toggle]").click();
+      assert.strictEqual(document.querySelector("[data-timer-display]").textContent, "00:55");
+      document.querySelector('[data-mode-choice="exam"]').click();
+      assert.strictEqual(document.querySelector("[data-timer-display]").textContent, "01:00", "Practice timer must reset when entering fresh exam");
+      document.querySelector("[data-open-summary]").click();
+      assert.strictEqual(document.querySelector("[data-retry-all]").hidden, true, "retry-all must be hidden during active exam");
+      document.querySelector("[data-close-summary]").click();
+
+      // Run exam to timeout, continue overtime, miss Q1, submit, enter retry-missed, exit back -> overtime preserved.
+      document.querySelector("[data-timer-toggle]").click();
+      tickIntervals(60);
+      document.querySelector("[data-cancel-exam-submit]").click();
+      document.querySelector('[data-qid="q-decay-const"] [data-opt-id="B"] [data-opt-btn]').click();
+      document.querySelector("[data-exam-submit]").click();
+      document.querySelector("[data-confirm-exam-submit]").click();
+      assert.strictEqual(document.querySelector("[data-timer-toggle]").disabled, true, "Timer must lock after exam submit");
+      document.querySelector("[data-retry-missed]").click();
+      document.querySelector("[data-exit-retry]").click();
+      document.querySelector("[data-open-summary]").click();
+      document.querySelector("[data-copy-feedback]").click();
+      const fb = document.querySelector("[data-feedback-textarea]").value;
+      assert.ok(fb.includes("已超时继续作答"), "Exiting retry-missed must restore submitted exam overtime state: " + fb);
+    });
+
+    // 4) exam -> practice -> exam before starting marks practiceTopicsViewed and never says obsolete 清空进度.
+    runPage(payload.tree, payload.script, new Map(), ({ document }) => {
+      document.querySelector('[data-mode-choice="exam"]').click();
+      document.querySelector('[data-mode-choice="practice"]').click();
+      document.querySelector('[data-mode-choice="exam"]').click();
+      document.querySelector('[data-qid="q-decay-const"] [data-opt-id="A"] [data-opt-btn]').click();
+      document.querySelector("[data-exam-submit]").click();
+      document.querySelector("[data-confirm-exam-submit]").click();
+      assert.strictEqual(document.querySelector('[data-stat-kind="first_independent_auto"] .stat-value').textContent, "0");
+      document.querySelector("[data-copy-feedback]").click();
+      assert.ok(document.querySelector("[data-feedback-textarea]").value.includes("topics_exposed=true"));
+    });
+  },
 };
 
 assert.ok(scenarios[scenario], "Unknown scenario: " + scenario);
@@ -1231,6 +1357,12 @@ class QuizBehaviorTests(unittest.TestCase):
         proc = subprocess.run([NODE, '-e', JS_HARNESS, name, harness_path], input=body, text=True, capture_output=True, timeout=20)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn(f'PASSED:{name}', proc.stdout)
+
+    def test_feedback_uses_answered_denominator_and_next_step(self):
+        self._run_js_scenario('feedback_uses_answered_denominator_and_next_step')
+
+    def test_reset_vs_erase_after_reload(self):
+        self._run_js_scenario('reset_preserves_exposure_and_erase_is_unknown')
 
     def test_abandon_retry_after_reload(self):
         self._run_js_scenario('abandon_retry_after_reload')
@@ -1375,6 +1507,14 @@ class QuizBehaviorTests(unittest.TestCase):
 
     def test_retry_missed_clears_transient_panels_and_avoids_bogus_retry_count(self):
         self._run_js_scenario('retry_missed_clears_transient_panels_and_preserves_zero_retry_for_unattempted_flag')
+
+    def test_audit_fixes_filters_retry_exposure_and_timer_guards(self):
+        import copy
+        short_exam = copy.deepcopy(quiz_fixture())
+        short_exam['time_limit_minutes'] = 1
+        with tempfile.TemporaryDirectory() as folder:
+            short_html = quiz.render(short_exam, Path(folder))
+        self._run_js_scenario('audit_fixes_filters_retry_exposure_and_timer_guards', html_override=short_html)
 
 
 if __name__ == '__main__':

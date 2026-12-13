@@ -2,10 +2,15 @@
 """Small version-checked course record writer. Role guards prevent mistakes, not bypasses."""
 import argparse
 import contextlib
+import errno
 try:
     import fcntl
 except ImportError:  # Read-only tools can load on other platforms.
     fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 import hashlib
 import json
 import os
@@ -58,6 +63,76 @@ def check_visible_root(root):
     return resolved
 
 
+ROUND_POINTER = '当前轮次.json'
+ROUND_FOLDER = '学习轮次'
+ROUND_NAME = re.compile(r'第[0-9]+轮-[0-9a-f]{32}')
+
+
+def round_base(root):
+    root = Path(root).expanduser().resolve()
+    if root.parent.name == ROUND_FOLDER and ROUND_NAME.fullmatch(root.name):
+        return root.parent.parent
+    return root
+
+
+def active_round(root):
+    """The stable course root is a lookup address, never an alias for a write."""
+    root = Path(root).expanduser().resolve()
+    base = round_base(root)
+    pointer = base / ROUND_POINTER
+    if pointer.is_symlink():
+        raise ValueError('Invalid study round pointer')
+    if not pointer.exists():
+        if base != root or (base / ROUND_FOLDER / '.managed').exists():
+            raise ValueError('Missing study round pointer. Do not resume archived records.')
+        return root, None
+    state = json.loads(pointer.read_text(encoding='utf-8'))
+    if (not isinstance(state, dict) or state.get('schema') != 1
+            or not isinstance(state.get('active'), str) or type(state.get('sequence')) is not int
+            or state['sequence'] < 1):
+        raise ValueError('Invalid study round pointer')
+    name = state['active']
+    if name == 'original':
+        return base, None
+    if not ROUND_NAME.fullmatch(name):
+        raise ValueError('Invalid study round name')
+    current = base / ROUND_FOLDER / name
+    marker = current / '本轮.json'
+    if (current.parent.is_symlink() or current.is_symlink() or marker.is_symlink()
+            or not marker.is_file()):
+        raise ValueError('Missing or unsafe active study round. Do not use archived progress.')
+    info = json.loads(marker.read_text(encoding='utf-8'))
+    if (not isinstance(info, dict) or type(info.get('number')) is not int
+            or name != '第%03d轮-%s' % (info['number'], info.get('id'))
+            or not isinstance(info.get('course'), str) or not isinstance(info.get('edition'), str)
+            or not isinstance(info.get('mode'), str) or not isinstance(info.get('pace'), str)
+            or not 2 <= info['number'] <= state['sequence']
+            or info.get('source_scope', 'course') not in ('course', 'directory', 'registered')):
+        raise ValueError('Study round identity mismatch')
+    return current, info
+
+
+def require_active(root):
+    current, info = active_round(root)
+    if current != Path(root).expanduser().resolve():
+        raise StaleVersionError('Inactive study round. Read status and use its root: ' + str(current))
+    return info
+
+
+def storage_scope(root):
+    """Bind exported pages to a learner directory and round without exposing personal paths."""
+    info = require_active(root)
+    identity = str(Path(root).expanduser().resolve()) + ':' + (info['id'] if info else 'original')
+    return hashlib.sha256(identity.encode()).hexdigest()[:24]
+
+
+def bind_page(root, html):
+    if not require_active(root):
+        return html  # Keep existing courses and reproducible previews byte-compatible.
+    prefix = 'data-storage-key="' + storage_scope(root) + ':'
+    return html if prefix in html else html.replace('data-storage-key="', prefix, 1)
+
+
 def journal_path(root):
     path = root / PENDING
     if path.is_symlink():
@@ -66,6 +141,11 @@ def journal_path(root):
 
 
 def check_pending(root):
+    require_active(root)
+    check_transactions(root)
+
+
+def check_transactions(root):
     move_pending = Path(root) / '.course-moves.pending.json'
     if move_pending.exists() or move_pending.is_symlink():
         raise ValueError('Incomplete material move at ' + str(move_pending) + '; use course_files.py move-recover before shared operations')
@@ -75,7 +155,7 @@ def check_pending(root):
 
 def target_path(root, relative):
     rel = Path(relative)
-    if (rel.is_absolute() or '..' in rel.parts or not rel.parts
+    if (rel.anchor or '..' in rel.parts or not rel.parts
             or (any(part.startswith('.') for part in rel.parts) and not is_internal_delivery_receipt(relative))):
         raise ValueError('Use a course-relative public record path without ..')
     root = Path(root).expanduser().resolve()
@@ -110,7 +190,7 @@ def read_records(root, relatives, lock_timeout=2.0):
         raise ValueError('Record root must already exist for read-set')
     if not isinstance(relatives, list) or not relatives or any(not isinstance(p, str) for p in relatives):
         raise ValueError('Read-set requires a nonempty list of record paths')
-    paths = [str(target_path(root, p)[1].relative_to(root)) for p in relatives]
+    paths = [target_path(root, p)[1].relative_to(root).as_posix() for p in relatives]
     if len(set(paths)) != len(paths):
         raise ValueError('Duplicate read-set record path')
     with course_lock(root, lock_timeout):
@@ -138,28 +218,49 @@ def check_role(role, relative):
 
 
 @contextlib.contextmanager
-def course_lock(root, timeout=2.0):
+def course_lock(root, timeout=2.0, *, switching=False):
     if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 <= timeout <= 30:
         raise ValueError('Lock timeout must be between 0 and 30 seconds')
-    if fcntl is None:
-        raise ValueError('Record writing and read-set require POSIX flock (macOS/Linux); Windows coordination is not supported')
+    if fcntl is None and msvcrt is None:
+        raise ValueError('Shared records require flock (macOS/Linux) or Windows byte-range locks')
+    if not switching:
+        require_active(root)
     root.mkdir(parents=True, exist_ok=True)
     flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
-    fd = os.open(root / '.course-records.lock', flags, 0o600)
+    lock_path = root / '.course-records.lock'
+    if lock_path.is_symlink():
+        raise ValueError('Record lock cannot be a symlink')
+    fd = os.open(lock_path, flags, 0o600)
+    windows_locked = False
     try:
         deadline = time.monotonic() + timeout
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                else:
+                    # All participants lock the first byte, including on an empty lock file.
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    windows_locked = True
                 break
-            except BlockingIOError as exc:
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise ValueError('Course records busy; re-read and retry after lock timeout') from exc
                 time.sleep(min(.05, remaining))
+        if not switching:
+            require_active(root)
         yield
     finally:
-        os.close(fd)
+        try:
+            if windows_locked:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        finally:
+            os.close(fd)
 
 
 def atomic_write(target, data):
@@ -212,7 +313,31 @@ def backup_record(root, target, previous):
     history.mkdir(exist_ok=True)
     backup = history / (uuid.uuid4().hex + '-' + target.name)
     atomic_write(backup, previous)
-    return str(backup.relative_to(root))
+    return backup.relative_to(root).as_posix()
+
+
+OWNERSHIP = '.generated-records.json'
+
+
+def owned_records(root):
+    path = root / OWNERSHIP
+    if path.is_symlink():
+        raise ValueError('Unsafe generated record index')
+    data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+    if not isinstance(data, dict):
+        raise ValueError('Invalid generated record index')
+    return data
+
+
+def track_records(root, changes):
+    """Only claim new records or updates of an unchanged generated predecessor."""
+    owned = owned_records(root)
+    for name, previous, sha in changes:
+        if previous == 'absent' or owned.get(name) in (previous, sha):
+            owned[name] = sha
+        else:
+            owned.pop(name, None)
+    atomic_write(root / OWNERSHIP, json.dumps(owned, ensure_ascii=False, sort_keys=True).encode())
 
 
 def write_record(root, relative, role, expected, content, lock_timeout=2.0):
@@ -237,6 +362,7 @@ def write_record(root, relative, role, expected, content, lock_timeout=2.0):
         atomic_write(target, data)
         if target.read_bytes() != data:
             raise OSError('Read-back verification failed')
+        track_records(root, [(target.relative_to(root).as_posix(), expected, digest(data))])
         return {'path': relative, 'sha256': digest(data), 'changed': True,
                 'backup': backup}
 
@@ -253,7 +379,7 @@ def bundle_entries(root, updates, role='main'):
             raise ValueError('Bundle fields must be strings')
         check_role(role, relative)
         _, target = target_path(root, relative)
-        canonical = str(target.relative_to(root))
+        canonical = target.relative_to(root).as_posix()
         if canonical in seen:
             raise ValueError('Duplicate bundle record path')
         seen.add(canonical)
@@ -298,6 +424,8 @@ def apply_journal(root, journal):
     # Retain canceled content as well, including new records that were rolled back.
     if decision == 'abort':
         backup_record(root, journal_path(root), json.dumps(journal, ensure_ascii=False).encode('utf-8'))
+    if decision == 'finish':
+        track_records(root, [(e['path'], e['expected'], digest(e['content'].encode('utf-8'))) for e in entries])
     journal_path(root).unlink()
     return {'decision': decision, 'paths': [entry['path'] for entry in entries],
             'preserved_manual_edits': preserved, 'recovered': True}
@@ -316,7 +444,7 @@ def bundle_preconditions(root, preconditions):
         if not isinstance(relative, str) or not isinstance(expected, str):
             raise ValueError('Bundle precondition fields must be strings')
         _, target = target_path(root, relative)
-        canonical = str(target.relative_to(root))
+        canonical = target.relative_to(root).as_posix()
         if expected != 'absent' and (len(expected) != 64 or any(c not in '0123456789abcdef' for c in expected)):
             raise ValueError('Precondition expected version must be a SHA256 or absent')
         if canonical in seen:
@@ -377,7 +505,7 @@ def validate_pending_journal(root, journal, path=None):
     if not isinstance(raw_entries, list) or any(not isinstance(e, dict) or set(e) != {'path', 'expected', 'content', 'previous'} for e in raw_entries):
         raise ValueError('Invalid pending entries at ' + label + '; preserve the journal and course records for inspection')
     entries = bundle_entries(root, [{k: e[k] for k in ('path', 'expected', 'content')} for e in raw_entries], owner)
-    if any(str(target_path(root, e['path'])[1].relative_to(root)) != e['path'] for e in raw_entries):
+    if any(target_path(root, e['path'])[1].relative_to(root).as_posix() != e['path'] for e in raw_entries):
         raise ValueError('Pending journal paths must be canonical')
     originals = {e['path']: e['previous'] for e in raw_entries}
     for entry in entries:
