@@ -5,11 +5,11 @@ description: Analyze past papers, marking schemes and current requirements into 
 
 # 考试要求与历年卷分析
 
-先按[本次意图](../study-planner/references/study-rounds.md)决定是否读进度。明确重学先隔离，禁止先读旧断点、记忆或画像。主流程只执行一次 `restart`，有本轮交接就沿用。续学只用 `status` 返回的活动根。
+沿用主流程的有效轮次，独立调用按[本次意图](../study-planner/references/study-rounds.md)处理。明确重学先隔离，避免读取旧记录或重复重开。
 
 产出规划、教师与出题可共用的可追溯考试依据，保留来源、统计口径与适用边界；**不维护第二套学习计划、不修改课堂进度或学生掌握记录。**
 
-按[学生输出规范](../study-planner/references/student-output.md)逐段核对。聊天和 Markdown 用可读文字及 Unicode，如 E = ½mv²。禁止 LaTeX 源码、未渲染标记和代码块公式。复杂式附核验过的排版并讲清含义。
+遵循[学生输出规范](../study-planner/references/student-output.md)。重要公式独立排版，状态摘要用纯文本，离线网页用原生 MathML。
 
 在分析中区分题目考查的判断和后续计算，指出同表象不同原理、同原理不同表象的真实小问及出处，供后续交错出题。试卷频次不证明学生在哪一步薄弱。
 

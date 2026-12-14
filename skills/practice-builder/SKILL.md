@@ -5,11 +5,11 @@ description: Select or create course-grounded practice questions, variants, work
 
 # 题目与解析
 
-先按[本次意图](../study-planner/references/study-rounds.md)决定是否读进度。明确重学先隔离，禁止先读旧断点、记忆或画像。主流程只执行一次 `restart`，有本轮交接就沿用。续学只用 `status` 返回的活动根。
+沿用主流程的有效轮次，独立调用按[本次意图](../study-planner/references/study-rounds.md)处理。明确重学先隔离，避免读取旧记录或重复重开。
 
 根据课程资料与考试依据设计可用练习，每题明确知识点与所测能力，先解后核再交付；**不自行制定学习路线、不预填学生作答或宣称学生掌握。**
 
-按[学生输出规范](../study-planner/references/student-output.md)逐段核对。聊天和 Markdown 用可读文字及 Unicode，如 E = ½mv²。禁止 LaTeX 源码、未渲染标记和代码块公式。复杂式附核验过的排版并讲清含义。
+遵循[学生输出规范](../study-planner/references/student-output.md)。重要公式独立排版，状态摘要用纯文本，离线网页用原生 MathML。
 
 **让练习检验新的判断**。按[示范、撤除帮助与迁移](../study-planner/references/learning.md)从学生上次实际卡点选题。分开看模型、方法、适用条件、运算和解释。会列式就跳过同型代入。未见过的变式和隔时复测优先保留给真正需要观察的能力。
 

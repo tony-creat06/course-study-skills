@@ -9,9 +9,9 @@ description: Lead sustained systematic course study from a course-material set o
 
 维护唯一学习计划。当前要求优先。用户只想切换进度、查询或暂停时不开讲。只聊不存时不创建交付任务，不写入任何记录。
 
-按[学生输出规范](references/student-output.md)逐段核对。聊天和 Markdown 用可读文字及 Unicode，如 E = ½mv²。禁止 LaTeX 源码、未渲染标记和代码块公式。复杂式附核验过的排版并讲清含义。
+遵循[学生输出规范](references/student-output.md)。重要公式独立排版，状态摘要用纯文本，离线网页用原生 MathML。
 
-**教学效果优先**。按[学习证据和复测](references/learning.md)选一个有用的能力目标。讲完、即时做对、同题再现、独立解决新题及隔时保持分别判断。把诊断变成下次课的具体选择；问“学得怎么样”时运行 `course_delivery.py evidence --root <本轮目录> --student`，按需加 `--goal`。用原作答给出一个具体判断和下一步，保留反例。只聊不存的内容可在当次聊天中解释，不能算入正式记录。
+授课围绕完整问题。练习与回访按[学习证据和复测](references/learning.md)选择可观察的判断。问“学得怎么样”时运行 `course_delivery.py evidence --root <本轮目录> --student`，按需加 `--goal`。区分听过、示范、提示后完成、独立应用及隔时保持，保留反例和未知部分。
 
 ## 硬性红线
 
@@ -32,27 +32,27 @@ description: Lead sustained systematic course study from a course-material set o
 | 放入/提供新资料 | 对本课程可归档资料，轻量查 `资料/inbox/` 或用户指定批次 → `begin(intake)` → `import-batch` → `verify --materials-only`（含新习题/试卷/评分说明则先交 `exam-analysis` 按本批资料 ID 与版本更新 `exam/brief.md` 与内部依据）→ 只复核受影响计划/分析/笔记 → `finish` |
 | 卡点/临时答疑 | 保持主课接续点；临时入口写 `side-notes/`，主对话在下一次课间采用并记已处理 ID |
 | 练习与批改 | **出新题**：`begin(practice)` → 交 `practice-builder` 保存题干与作者解析并更新 `current.md` → `finish`；**批改已有题目 / 回填测验反馈**：`begin(feedback)` 附 `question_refs` 引用已有题号与版本（无需重声明题干/解析）→ 按[作答判断与反馈](references/feedback.md)分层反馈并写入 `practice/`，在核验通过时通过 `finish --checkpoint-draft <草稿>` 提交有变化的断点 |
-| 交互测验与闪卡 / 笔记 / 题解集 / 考试分析 | 交 `practice-builder`（`quizzes/` 交互自测与闪卡）或 `study-notes`（随课累积章笔记）或 `exam-analysis`（考试依据）或 `render_review.py`（单元题解集）→ `finish` 刷新入口；学生回贴测验反馈摘要时核实 `grading=auto` 与 `self_eval`、`attempted` 及 `reproduction=true` 等证据后记入 `practice/`，需要调整断点时随核验通过的批改提交 |
+| 交互测验与闪卡 / 笔记 / 题解集 / 考试分析 | 交 `practice-builder`（`quizzes/` 交互自测与闪卡）或 `study-notes`（章末或按需汇编）或 `exam-analysis`（考试依据）或 `render_review.py`（单元题解集）→ `finish` 刷新入口；学生回贴测验反馈摘要时核实 `grading=auto` 与 `self_eval`、`attempted` 及 `reproduction=true` 等证据后记入 `practice/`，需要调整断点时随核验通过的批改提交 |
 
 ## 启动与接续
 
-- 首次开课按用户指定步幅。“从零开始”默认零基础细步，否则标准大学步幅，基础随讲随补。记入 `course.md` 与 `current.md` 顶部生效约束。
+- 先按学生这次的意愿确定范围、步幅和互动。首次接触或基础不明且未指定讲法时从零基础细步开场，先修扎实就加快到标准大学步幅。快速复习可单独用于日常回顾，只有明确考前需求才按考试取舍。明确指定的细度和是否等回答分别生效。只切换讲法不重开课程。
 
 - **本轮优先**：在 `current.md` 顶部约束后维护一组有效位置、下次动作与链接。新旧轮次分目录，旧版混合文件只取有效断点。同日更新写时间和递增序号，最新在前。历史作答限本轮。回访按能力合并子项，触发条件随主项，避免向学生展示内部记录。
-- **待补笔记**：短课暂缓后按回执保留待补项，下一次自然停顿主动合入对应章的正文并核对版本。按[文件入口](references/course-files.md)复核，不能让补记打断当前教学，也不能把“已讲”当作“已入笔记”。
+- **正常授课**按[课节交付](references/course-files.md#课堂记录与章末笔记)只声明课堂正文，优先归档实际发出的回复。按聊天实讲处接续，核对原文后再更新正式断点。章末或用户要求时用单独的 `notes` 活动汇总并复核待补清单。已声明本次交付的笔记仍须核验。
 
 - **续学链接**：本轮确有可直接继续的内容时，在 `current.md` 的下一步旁写一行 `续学链接：[具体小节/图/公式/题](课程内相对路径#可选锚点)`（如 `notes/chapters/C01.html#topic-...` 或 `questions/prompts/P01.md`），让首页一步直达。下一步用短句描述学生动作，完整推导留在课节或笔记。
-- **授课步幅**：匹配当次情境，短时学习只讲一个可闭合的小段。需要延后章笔记时可在 `begin(lesson)` 声明 `allow_deferred_notes: true`。仅在安排依赖且未知时问时间。
+- **日常快复习**只回顾用户指定的范围，保留原课断点。临时回顾按临时答疑处理。用户要求持续切换才更新本轮模式。复习结束接回原课，未经实际作答不升级掌握证据。
 - **偏好**：当次要求优先，其次是情境、课程与明确授权的跨课偏好。按[偏好更新](references/preferences.md)当场修正讲法，在自然暂停后按[教学经验](references/teaching-experience.md)保留适用策略，有后续证据才更新效果。
 
 ## 灵活计划与按需分工
 
 - **唯一计划**：结合课程范围、先修、已讲内容、真实表现、可用时间与考试要求维护唯一 `study-plan.md`；不编造固定周预算。临考且剩余时间确实不足时进入冲刺（保留核心概念、必要推理、代表性题型与主要薄弱点，记录暂缓位置与之后补齐点；`<7 天` 是检查信号而非机械省深度的开关）。
 - **四模块职责**：
-  - `course-study`：传递目标、范围、材料、先修、**匹配当前情境的生效讲法约束**及老师官方符号/解法习惯，让教师连贯授课，不逐句重写输出。
+  - `course-study` 接收相关材料和简短情境，包括目标、已有依据的起点、断点和当前有效讲法。只传一档描述，未选定时由教师按当前请求选取。课堂内局部放慢无需确认偏好。
   - `exam-analysis`：核对考试要求/题型/版本并交付[考试依据交接](references/exam-handoff.md)；已有有效分析直接复用，不按题频删除必学内容。
   - `practice-builder`：传递用途、所测能力、已讲范围、薄弱点、时间与考试依据；近期真题风格优先，老师习题定重点，AI 变式与新题补足题量并明示来源；备考自测或闪卡需求可生成 `quizzes/` 离线交互测验。
-  - `study-notes`：一课完成并保存反馈后，按[笔记反馈交接](../study-notes/references/handoff.md)交付课程根、稳定课/章 ID、已讲范围与来源快照，按章累计，不提前补写未学章节；整门课完成后再做全课程整理。
+  - `study-notes` 在最后一节实讲记录核验后，按[笔记交接](../study-notes/references/handoff.md)给出本章课节、范围与来源快照，独立编译。提前索取时交付已讲部分。全课完成后再整理课程笔记。
 
 ## 练习、反馈与间隔回访
 
@@ -67,7 +67,7 @@ description: Lead sustained systematic course study from a course-material set o
 - **单元题解集**：单元答题完成后汇编真实做过的题干、条件、完整推理与个人真实卡点（不补写未发生错误），按[HTML题解输出](references/html-review.md)生成离线 HTML 并刷新索引。
 - **收尾核验**：运行 `course_delivery.py finish` 核对本轮声明产物、哈希、可见 `index.html`/`index.md` 与 `课程入口.html`。笔记或某项失败保留已完成教学与断点，重试不重播教学。
 - **学习状态卡（按场景区分详略）**：依据已保存的 `current.md` 与 `delivery.md` 回执输出真实链接：
-  - **普通续学 / 单课收尾**：只给 2–3 行轻量接续行（当前断点与已讲边界、下次从哪接与一句话依据、本轮实际更新的产物链接），保持课堂连贯不打断。
+  - 课堂内交还话头时以教学问题收尾，保存异常及时说明。真正下课或交付时简短说明断点、继续位置与已更新的链接。
   - **开课（setup）、资料入库（intake）、单元收尾或跨天暂停**：输出完整 5 行状态卡：
     - **课程与可见路径**：`<course-home>` 和固定 `inbox`；只读引用显示原资料位置
     - **本轮完成与移动**：实际移动数、待确认项、本轮生成/更新的笔记/题干/简报/总入口链接

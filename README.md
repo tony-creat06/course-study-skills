@@ -2,11 +2,13 @@
 
 Five coordinated [Agent Skills](https://agentskills.io/specification) for learning a course from your own materials. Start a lesson, get a hint, practise on a new problem, and return later to see what you can do independently.
 
+**v0.10.0 · Teaching and review**. A lesson can span several connected ideas or several replies. For a first encounter, the [beginner guide](skills/course-study/references/first-contact.md) uses concrete checks before relying on an unfamiliar distinction. The [standard guide](skills/course-study/references/standard.md) keeps the reasoning behind key steps. The [quick review guide](skills/course-study/references/quick-review.md) brings back method choices and common traps, even outside exam season. Only the current guide is needed. Say “快速复习一下上一节，直接讲完” for a one-off review without restarting or changing your usual pace. Switching out of quick review without specifying a new pace restores the normal pacing decision. An explicit pace still takes priority.
+
 **v0.9.1** keeps pre-restudy feedback out of current recommendations, checks pending reviews before publication and adds time-ordered trajectory plots. A [single-task shortcut](skills/study-planner/references/course-files.md#单题快速交付) saves a new practice pair or feedback with the same version checks as the full workflow.
 
-The suite uses [shared student output rules](skills/study-planner/references/student-output.md) for all five skills. Chat and Markdown use readable notation. Offline readers validate native MathML, keep formulas intact in tutor prompts and isolate recall questions from hidden answers. Chapter notes support [symbol context and optional interactive parameter plots](skills/study-notes/references/offline-notes.md).
+The suite uses [shared student output rules](skills/study-planner/references/student-output.md) for all five skills. Use native display math for key equations in supported chat and dollar-delimited math in teaching Markdown. Checkpoints and navigation use plain text. Offline readers validate native MathML, keep formulas intact in tutor prompts and isolate recall questions from hidden answers. Chapter notes support [symbol context and optional interactive parameter plots](skills/study-notes/references/offline-notes.md).
 
-The planner prioritizes the active round of study and tracks short lessons awaiting chapter notes in `status.deferred_notes`. A matching classroom snapshot and included or merged topic coverage in a verified chapter clear each reminder. Existing courses keep their history. Teaching and feedback now distinguish method choice, assumptions, transfer and delayed retention.
+The planner prioritizes the active round of study and tracks saved lessons awaiting chapter notes in `status.deferred_notes`. A matching classroom snapshot and included or merged topic coverage in a verified chapter clear each reminder. Existing courses keep their history. Teaching and feedback now distinguish method choice, assumptions, transfer and delayed retention.
 
 The bundle is for sustained, systematic course teaching from a usable set of lecture notes, slides, classroom transcripts, handwritten notes, prescribed texts, teacher exercises, past papers, marking schemes, and revision materials. Uploading a complete term in advance is not required. Lab procedures, apparatus operation, risk assessments, experimental data, lab reports and isolated questions do not implicitly start the suite. Explicit component invocation remains available. It keeps one course plan and separates teaching, evidence-based exam analysis, and question design so that these responsibilities do not conflict.
 
@@ -144,7 +146,13 @@ Raw ASR transcripts retain their words and timestamps. Teaching may interpret li
 
 ## Chapter and course notes
 
-After each saved lesson, the planner hands existing feedback to `study-notes` to accumulate the corresponding chapter. A standalone lesson note is optional. The planner confirms when a chapter's taught scope is complete; partial chapters state their actual scope. After the course is completed, a course note reorganizes the chapters using the learning process and their connections. Students do not fill in another input form, and all four providers need not run again.
+Ordinary lessons have one source of truth, the lesson taught in chat. The [lesson archive](skills/study-planner/references/course-files.md#课堂记录与章末笔记) accepts one selected final reply and checks it against the saved part. A lesson alone defaults to deferred chapter notes. Declared notes remain mandatory, as do notes for requests with `allow_deferred_notes: false`. At chapter end or on request, `study-notes` compiles the actual lessons. The optional [local converter](skills/study-notes/scripts/lesson_math.py) uses Pandoc for checked native formulas in v3 drafts. Manual MathML remains supported. The planner confirms when a chapter's taught scope is complete; partial chapters state their actual scope. After the course is completed, a course note reorganizes the chapters using the learning process and their connections. Students do not fill in another input form, and all four providers need not run again.
+
+### Host-specific settings
+
+Keep teaching and subject guidance in `skills/`. Put reproducible host-specific adjustments, such as paragraph breaks or local paths, in the relevant project’s `AGENTS.md`, `CLAUDE.md` or equivalent host rules. Retest before keeping an override.
+
+The portable archive input is `--reply-file` (or `-` for stdin). An optional Codex adapter accepts `--codex-jsonl <authorized-export> --session-id <id> --turn-id <id>` for one completed turn. It requires matching session metadata, a turn start, a unique final reply and a matching completion. Never search session directories or assume that a host makes a transcript available.
 
 The note module writes only `notes/`, with its own `notes` role; the original roles retain ownership of plans, checkpoints, teaching, exams, questions and learner evidence. The renderer checks feedback and destination versions under the shared lock, preserves backups and refuses stale feedback/manual-edit overwrites. It does not publish hidden future solutions or infer mastery from reading.
 
@@ -159,10 +167,11 @@ Use the [progress and teaching replays](tests/learner_replay.md) to check how th
 Run `python3 -B -m unittest discover -s tests -v` for helper regressions (install Node.js in the verification environment as well so the embedded quiz/frontend behavior tests in `tests/test_quiz_behavior.py`, `tests/test_frontend_behavior.py` and `tests/test_student_output.py` run instead of skipping). Mathematical note checks are read-only:
 
 ```bash
-python3 skills/course-study/scripts/check_math.py --student lesson.md chapter.html
+python3 skills/course-study/scripts/check_math.py --chat-math lesson.md
+python3 skills/course-study/scripts/check_math.py --student current.md chapter.html
 ```
 
-The default student check blocks common formula source and malformed MathML. Use `--syntax-only` to inspect legacy Markdown with delimited math. The checker cannot verify every possible command, visual layout or mathematical meaning. Inspect the rendered output as well. Test data in this repository is synthetic and contains no learner records or course PDFs. Record tests include real subprocess interruptions of main and analyst bundles, recovery, stale writes, manual edits, role boundaries and a reader waiting for a complete exam batch. Local release checks run on macOS; `.github/workflows/ci.yml` adds automated Ubuntu Linux and macOS checks (Python 3.11/3.12 + Node.js) and `.github/workflows/release.yml` builds and verifies the tagged release ZIP and SHA256 bundle. A separate Windows job exercises locking and shared record operations. A full Windows course run remains unverified.
+The opt-in chat check accepts balanced formulas in prose and checks the surrounding text and code. The default student check blocks common formula source and malformed MathML. Use `--syntax-only` to inspect legacy Markdown with delimited math. The checker cannot verify every possible command, visual layout or mathematical meaning. Inspect the rendered output as well. Test data in this repository is synthetic and contains no learner records or course PDFs. Record tests include real subprocess interruptions of main and analyst bundles, recovery, stale writes, manual edits, role boundaries and a reader waiting for a complete exam batch. Local release checks run on macOS; `.github/workflows/ci.yml` adds automated Ubuntu Linux and macOS checks (Python 3.11/3.12 + Node.js) and `.github/workflows/release.yml` builds and verifies the tagged release ZIP and SHA256 bundle. A separate Windows job exercises locking and shared record operations. A full Windows course run remains unverified.
 
 ## Design references
 

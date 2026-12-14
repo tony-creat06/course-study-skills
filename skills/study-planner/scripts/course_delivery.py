@@ -25,7 +25,7 @@ import exam_provenance
 import math_text
 
 ACTIVITIES = {'setup', 'intake', 'lesson', 'analysis', 'practice', 'feedback', 'quiz', 'notes', 'review', 'aside'}
-REQUIRED = {'lesson': {'lesson', 'notes'}, 'analysis': {'analysis_brief', 'analysis_detail'},
+REQUIRED = {'lesson': {'lesson'}, 'analysis': {'analysis_brief', 'analysis_detail'},
             'practice': {'prompt', 'solution'}, 'feedback': {'feedback'},
             'quiz': {'quiz'}, 'notes': {'notes'}, 'review': {'review'}, 'aside': {'side_note'}}
 KINDS = {'lesson', 'notes', 'prompt', 'solution', 'quiz', 'analysis_brief', 'analysis_detail', 'feedback',
@@ -445,11 +445,10 @@ def begin_course(course_home, root=None, activity='setup', request=None, course_
     if (not isinstance(review_ids, list) or any(not isinstance(v, str) or not re.fullmatch(r'[\w.-]+', v)
                                                for v in review_ids) or len(set(review_ids)) != len(review_ids)):
         raise ValueError('review_ids must be a list of unique pending review IDs')
-    allow_deferred_notes = request.get('allow_deferred_notes', False)
-    if type(allow_deferred_notes) is not bool:
+    if 'allow_deferred_notes' in request and type(request['allow_deferred_notes']) is not bool:
         raise ValueError('allow_deferred_notes must be a boolean')
-    if allow_deferred_notes and activity != 'lesson':
-        raise ValueError('allow_deferred_notes is only supported for lesson micro-sessions')
+    if request.get('allow_deferred_notes') and activity != 'lesson':
+        raise ValueError('allow_deferred_notes is only supported for lesson activities')
     source_policy = request.get('source_policy', 'move')
     if source_policy not in {'move', 'copy'}:
         raise ValueError('source_policy must be move or explicit copy')
@@ -552,7 +551,8 @@ def begin_course(course_home, root=None, activity='setup', request=None, course_
     if len({e['path'] for e in expected_specs}) != len(expected_specs):
         raise ValueError('Duplicate expected artifact')
     kinds = {e['kind'] for e in expected_specs}
-    required_kinds = ({'lesson'} if (activity == 'lesson' and allow_deferred_notes) else REQUIRED.get(activity, set()))
+    allow_deferred_notes = request.get('allow_deferred_notes', activity == 'lesson' and 'notes' not in kinds)
+    required_kinds = required_outputs(activity, allow_deferred_notes)
     missing = required_kinds - kinds
     if missing:
         raise ValueError('Declare this activity\'s real deliverables before work: ' + ', '.join(sorted(missing)))
@@ -678,6 +678,13 @@ def source_entry(source, entries):
     return None
 
 
+def required_outputs(activity, deferred):
+    # Apply defaults only at begin. Older plans without a flag still owe both files.
+    if activity == 'lesson' and not deferred:
+        return {'lesson', 'notes'}
+    return REQUIRED.get(activity, set())
+
+
 def _pending_lessons(root, artifacts):
     """Only matching lesson and chapter snapshots can discharge a deferred lesson."""
     def current(item):
@@ -705,9 +712,14 @@ def _pending_lessons(root, artifacts):
 def _check_student_text(path, text):
     if path == 'current.md':
         text = files.active_checkpoint(text)
-    issues = math_text.student_issues(text)
+    if path == 'exam/brief.md' or (path.endswith('.md') and path.startswith(
+            ('lessons/', 'side-notes/', 'questions/prompts/', 'questions/solutions/', 'practice/'))):
+        issues = math_text.markdown_math_issues(text)
+    else:
+        issues = math_text.student_issues(text)
     if issues:
-        return 'Raw LaTeX or math markup in ' + path + ' at line ' + str(issues[0]['line']) + '. Use readable notation.'
+        first = issues[0]
+        return f"Math formatting in {path} at line {first['line']}: {first['message']}"
 
 
 def inspect_artifact(root, spec, prior):
@@ -785,8 +797,7 @@ def _verify_course(root, run, materials_only=False, checkpoint_draft=None):
             raise records.StaleVersionError('Study round changed since begin')
         home = visible_home(plan['course_home'])
         has_manifest = plan.get('has_manifest', True)
-        required_kinds = ({'lesson'} if (plan['activity'] == 'lesson' and plan.get('allow_deferred_notes'))
-                          else REQUIRED.get(plan['activity'], set()))
+        required_kinds = required_outputs(plan['activity'], plan.get('allow_deferred_notes'))
         if has_manifest:
             registry, current_sha = files.registry(root)
             material_home = files.plain_path(plan['materials_root'])
@@ -2226,60 +2237,7 @@ def _list_relative_files(base_dir, rel_prefix='', suffixes=None, skip_names=(), 
     return found
 
 
-def _extract_teaching_constraints(text):
-    """Extract pinned executable teaching constraints from current.md (read-only, best-effort).
-
-    Ignores fenced code blocks, accepts only Markdown list items under the constraints heading
-    (and optional nested subheadings), and stops once ordinary non-list checkpoint prose begins.
-    """
-    if not isinstance(text, str) or not text.strip():
-        return []
-    in_section = False
-    section_level = 0
-    fence_char = None
-    fence_len = 0
-    items = []
-    heading_re = re.compile(r'^(#{1,3})\s*(?:当前生效讲法约束|生效讲法约束|Active Teaching Constraints)\b', re.IGNORECASE)
-    any_heading_re = re.compile(r'^(#{1,6})\s+\S')
-    list_item_re = re.compile(r'^(?:[-*+]|\d+[.)])\s+(.+)$')
-    fence_re = re.compile(r'^(`{3,}|~{3,})')
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        fm = fence_re.match(line)
-        if fm:
-            marker = fm.group(1)
-            if fence_char is None:
-                fence_char, fence_len = marker[0], len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_len and line.strip(marker[0]) == '':
-                fence_char, fence_len = None, 0
-            continue
-        if fence_char is not None:
-            continue
-        if not in_section:
-            m = heading_re.match(line)
-            if m:
-                in_section = True
-                section_level = len(m.group(1))
-            continue
-        hm = any_heading_re.match(line)
-        if hm:
-            if len(hm.group(1)) <= section_level:
-                break
-            continue
-        if not line:
-            continue
-        lm = list_item_re.match(line)
-        if lm:
-            cleaned = lm.group(1).strip()
-            if cleaned:
-                items.append(cleaned)
-            if len(items) >= 8:
-                break
-            continue
-        if not items and (line.startswith('>') or line.startswith('<!--')):
-            continue
-        break
-    return items
+_extract_teaching_constraints = files.teaching_constraints
 
 
 def _build_recovery_spec(kind, script_name, argv_tail, decision):
@@ -2698,7 +2656,7 @@ def main():
             cmd.add_argument('--material-id', dest='material_ids', action='append')
             cmd.add_argument('--preference', dest='preferences', action='append', default=[])
             cmd.add_argument('--mode', choices=rounds.MODES, default='系统精讲')
-            cmd.add_argument('--pace', choices=rounds.PACES, default='按当前要求')
+            cmd.add_argument('--pace', type=files.canonical_pace, choices=rounds.PACES, default='按当前要求')
     purge = sub.add_parser('purge-archive', help='Preview an inactive archive. Erase only with a matching inventory digest.')
     purge.add_argument('--root', required=True)
     purge.add_argument('--archive', required=True)

@@ -1,4 +1,4 @@
 interface:
   display_name: "学习笔记"
-  short_description: "随学习整理完整章节 lecture notes，电脑阅读优先，提供精简与回忆视图。"
+  short_description: "在章末或按要求汇编离线章节笔记，电脑阅读优先，提供精简与回忆视图。"
   default_prompt: "请用 $study-notes 仅依据当前轮次已保存的课堂与反馈更新本章离线网页笔记，并返回保存位置。"

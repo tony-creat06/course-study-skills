@@ -68,26 +68,117 @@ def output_tree(path, root):
     return False
 
 
+TEACHING_MODES = ('系统精讲', '连续授课', '苏格拉底式教学', '专项突破', '快速复习', '考前冲刺', '真题驱动', '自由答疑')
+TEACHING_PACES = ('按当前要求', '零基础细步', '标准大学步幅', '快速复习')
+PACE_ALIASES = {'初学': '零基础细步', '大学常速': '标准大学步幅', '考前速览': '快速复习'}
+
+
+def canonical_pace(pace):
+    return PACE_ALIASES.get(pace, pace)
+
+
 def round_label(info):
     scope = ('重学 ' + info['chapter']) if info.get('chapter') else '全新学习'
-    return ' · '.join(['第' + str(info['number']) + '轮', scope, info['edition'], info['mode'],
-                       info['pace'], '旧进度已隔离'])
+    parts = ['第' + str(info['number']) + '轮', scope, info['edition'], info['mode']]
+    pace = canonical_pace(info['pace'])
+    if pace != info['mode']:
+        parts.append(pace)
+    return ' · '.join(parts + ['旧进度已隔离'])
+
+
+_TEACHING_FIELD = re.compile(
+    r'(?P<label>本轮讲法|当前模式|当前步幅|教学模式|步幅)(?P<sep>[：:]\s*)'
+    r'(?P<first>' + '|'.join(dict.fromkeys((*TEACHING_MODES, *TEACHING_PACES[1:], *PACE_ALIASES))) + r')'
+    r'(?:(?P<comma>\s*[,，]\s*)(?P<second>' + '|'.join((*TEACHING_PACES[1:], *PACE_ALIASES)) + r'))?'
+)
+
+
+def _canonical_field(match):
+    first, second = canonical_pace(match['first']), canonical_pace(match['second'])
+    label = '当前步幅' if match['first'] in PACE_ALIASES and match['label'] == '本轮讲法' else match['label']
+    field = label + match['sep'] + first
+    return field + match['comma'] + second if second and second != first else field
+
+
+def teaching_constraints(text):
+    """Extract pinned executable teaching constraints from current.md (read-only, best-effort).
+
+    Ignores fenced code blocks, accepts only Markdown list items under the constraints heading
+    (and optional nested subheadings), and stops once ordinary non-list checkpoint prose begins.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return []
+    in_section = False
+    section_level = 0
+    fence_char = None
+    fence_len = 0
+    items = []
+    heading_re = re.compile(r'^(#{1,3})\s*(?:当前生效讲法约束|生效讲法约束|Active Teaching Constraints)\b', re.IGNORECASE)
+    any_heading_re = re.compile(r'^(#{1,6})\s+\S')
+    list_item_re = re.compile(r'^(?:[-*+]|\d+[.)])\s+(.+)$')
+    fence_re = re.compile(r'^(`{3,}|~{3,})')
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        fm = fence_re.match(line)
+        if fm:
+            marker = fm.group(1)
+            if fence_char is None:
+                fence_char, fence_len = marker[0], len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len and line.strip(marker[0]) == '':
+                fence_char, fence_len = None, 0
+            continue
+        if fence_char is not None:
+            continue
+        if not in_section:
+            m = heading_re.match(line)
+            if m:
+                in_section = True
+                section_level = len(m.group(1))
+            continue
+        hm = any_heading_re.match(line)
+        if hm:
+            if len(hm.group(1)) <= section_level:
+                break
+            continue
+        if not line:
+            continue
+        lm = list_item_re.match(line)
+        if lm:
+            cleaned = lm.group(1).strip()
+            if cleaned:
+                items.append(_TEACHING_FIELD.sub(_canonical_field, cleaned))
+            if len(items) >= 8:
+                break
+            continue
+        if not items and (line.startswith('>') or line.startswith('<!--')):
+            continue
+        break
+    return items
 
 
 def effective_round(info, text):
     if not info:
         return info
     active = dict(info)
-    section = re.search(r'^## 当前生效讲法约束\s*$([\s\S]*?)(?=^## |\Z)', active_checkpoint(text or ''), re.M)
-    if section:
-        for line in section[1].splitlines():
-            if not re.match(r'^\s*[-*+] ', line):
-                continue
-            for key, pattern in (('mode', '系统精讲|连续授课|苏格拉底式教学|专项突破|考前冲刺|真题驱动|自由答疑'),
-                                 ('pace', '零基础细步|标准大学步幅|考前速览')):
-                match = re.search(r'(?:本轮讲法|当前模式|当前步幅|教学模式|步幅)[：:]\s*(?:[^，,。]*[，,]\s*)?(' + pattern + r')', line)
-                if match:
-                    active[key] = match[1]
+    if 'pace' in active:
+        active['pace'] = canonical_pace(active['pace'])
+    overrides = {}
+    for line in teaching_constraints(active_checkpoint(text or '')):
+        for field in _TEACHING_FIELD.finditer(line):
+            # A named pace never switches the teaching mode, even for “快速复习”.
+            first = field['first']
+            if first in TEACHING_MODES and field['label'] not in ('当前步幅', '步幅'):
+                overrides['mode'] = first
+            elif first in TEACHING_PACES:
+                overrides['pace'] = first
+            if field['second']:
+                overrides['pace'] = field['second']
+    if overrides.get('mode') == '快速复习':
+        overrides.setdefault('pace', '快速复习')
+    elif 'mode' in overrides and active.get('mode') == active.get('pace') == '快速复习':
+        # Leaving review drops its implicit pace. Respect a pace in the checkpoint.
+        overrides.setdefault('pace', '按当前要求')
+    active.update(overrides)
     return active
 
 

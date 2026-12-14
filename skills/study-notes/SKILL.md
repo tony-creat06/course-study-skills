@@ -5,11 +5,11 @@ description: Compile complete, personalized chapter lecture notes from saved sys
 
 # 学习笔记
 
-先按[本次意图](../study-planner/references/study-rounds.md)决定是否读进度。明确重学先隔离，禁止先读旧断点、记忆或画像。主流程只执行一次 `restart`，有本轮交接就沿用。续学只用 `status` 返回的活动根。
+沿用主流程的有效轮次，独立调用按[本次意图](../study-planner/references/study-rounds.md)处理。明确重学先隔离，避免读取旧记录或重复重开。
 
 接收其他四模块已保存的反馈，随学习进度按章组织可连续阅读的个性化离线 lecture notes（中文讲清联系，保留英文术语及必要英文答题表述）。**不要求学生填写输入表、重交材料或接受笔记采访。**
 
-按[学生输出规范](../study-planner/references/student-output.md)逐段核对。聊天和 Markdown 用可读文字及 Unicode，如 E = ½mv²。禁止 LaTeX 源码、未渲染标记和代码块公式。复杂式附核验过的排版并讲清含义。
+遵循[学生输出规范](../study-planner/references/student-output.md)。重要公式独立排版，状态摘要用纯文本，离线网页用原生 MathML。
 
 **笔记服务于独立复现**。读[预测与复现](../study-planner/references/learning.md)。比较参数时用中性图题，先给可跳过的预测，再给可展开的观察解释。只记录实际讲过的内容。把学生仍需自行作出的判断留在回忆卡正面，答案与泄题线索放背面。
 
@@ -23,7 +23,7 @@ description: Compile complete, personalized chapter lecture notes from saved sys
 
 - 对教师已讲的相轨迹或平面路径，优先用[有方向的轨迹图](references/offline-notes.md#有方向的轨迹图) `trajectory_plot`，不要只写读者可以自行想象。
 
-1. **章为主单元**：每课反馈合入所属章节同一份连贯正文（课级临时笔记仅按需保留）；章节未完须标明已讲边界，仅由规划确认章结束后称本章完整；整门课完成后再依据真实范围与反馈另编全课程综合整理（不简单拼接章文件）。
+1. **章末或按需整理**。规划确认章末后，合并本章所有已保存实讲记录、后续修正与原有批注。学生提前索要时只整理已讲范围，注明断点。课程完成再单独综合。
 2. **编排与三视图**：生成前先读[笔记生成与表达](references/note-writing.md)，使用 v3 章节结构与覆盖映射：
    - **完整视图**：默认直接展开全部核心正文（定义、必要先修、推导起点与理由、中间式、符号条件、已展示例子与复用已核验教学图），只将补充推导/长旁注折叠。
    - **精简视图**：保留问题、起点、方法选择、成立条件与结论用途，不退化成孤立公式清单。

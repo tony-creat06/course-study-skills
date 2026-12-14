@@ -37,6 +37,8 @@ equations每项必需id、title、section_id、source_refs、math_html，可选c
 
 ## HTML与自足资源
 
+课堂 Markdown 可含标准数学定界符。若本地有支持 sandbox 的 Pandoc，可运行 `python3 <study-notes>/scripts/lesson_math.py <课堂.md>`，只把提取的公式经标准输入转成 MathML 片段。按返回的行号、字符区间与原式核对，再将 `mathml` 放入对应 v3 正文位置。除去 TeX 注释后仍须经过现有片段与整页校验。缺少转换器、命令不支持或结果有疑点时逐式用原生 MathML 编排并核对，无法确认就保留该项待补。课堂原文不因笔记失败而改写。
+
 片段采用良构HTML、figure/figcaption及原生MathML Core：闭合标签、<br/>、&amp;。公式例如`<math><mfrac><mn>1</mn><mi>λ</mi></mfrac></math>`。分数、积分上下限、上下标、同位素/张量前后标和指数采用对应的MathML Core结构（如mfrac、msubsup、msub、msup、mmultiscripts/mprescripts/none，避免使用Chromium已移除的mfenced/menclose，括号用`<mrow><mo>(</mo>...<mo>)</mo></mrow>`）；mtext用于文字标签，不把整行公式或文本速记包进mtext冒充已排版公式。不可把数学LaTeX放code/pre绕过排版（代码内的普通转义如`\n`、Windows路径`C:\Users\...`与全大写环境变量`$PATH`不受误伤）；复杂公式逐式比对与实际查看。脚本拒绝脚本片段、外部加载及裸TeX。正文清楚解释公式和图像，不能只交付符号序列。
 
 若在准备草稿时借助 Pandoc 等转换工具将 Markdown/TeX 转为 MathML，提交 `render_notes.py` 前只剥离严格净化器拒绝的非语义外包标签与属性（如 `<semantics>`、`<annotation>`/`<annotation-xml>`、`<mstyle>`、`<colgroup>` 及内联 `style` 属性），完整保留内部的语义 MathML 结构（`<mfrac>`、`<msup>`、`<msub>`、`<msubsup>`、`<msqrt>`、`<mtable>` 等），随后仍须经 `render_notes.py` 预览并在桌面浏览器核验渲染效果。

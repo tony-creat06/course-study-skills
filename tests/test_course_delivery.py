@@ -280,7 +280,7 @@ class CourseDeliveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Skill directory'):
             delivery.begin_course(skill_dir / 'course', activity='setup')
         with self.assertRaisesRegex(ValueError, 'notes'):
-            self.begin('lesson', [{'path': 'lessons/L01.md', 'kind': 'lesson'}])
+            self.begin('lesson', [{'path': 'lessons/L01.md', 'kind': 'lesson'}], allow_deferred_notes=False)
         self.assertFalse(self.root.exists())
 
     def test_supplied_same_byte_duplicate_is_deduplicated_but_both_sources_removed(self):

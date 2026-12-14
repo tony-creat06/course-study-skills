@@ -13,8 +13,8 @@ import course_files as files
 import course_records as records
 import math_text
 
-MODES = ('系统精讲', '连续授课', '苏格拉底式教学', '专项突破', '考前冲刺', '真题驱动', '自由答疑')
-PACES = ('按当前要求', '零基础细步', '标准大学步幅', '考前速览')
+MODES = files.TEACHING_MODES
+PACES = files.TEACHING_PACES
 
 
 def encoded(data):
@@ -143,8 +143,11 @@ def restart(home, root=None, *, course=None, chapter=None, start=None, edition=N
     home = files.ensure_visible_dir(home)
     requested = files.ensure_visible_dir(root or home / '学习产出')
     base = records.round_base(requested)
+    pace = files.canonical_pace(pace)
     if mode not in MODES or pace not in PACES:
         raise ValueError('Unsupported teaching mode or pace')
+    if mode == '快速复习' and pace == '按当前要求':
+        pace = '快速复习'
     if base == home or not files.beneath(base, home) or not home.is_dir():
         raise ValueError('Choose a visible record directory under course-home')
     if not base.exists() and requested == base and not (return_main or chapter or expected_round):
@@ -265,7 +268,7 @@ def restart(home, root=None, *, course=None, chapter=None, start=None, edition=N
         preferences = [field(p) for p in preferences]
         if len(preferences) > 5:
             raise ValueError('Keep up to five current teaching preferences')
-        teaching = '本轮讲法：' + mode + ('，' + pace if pace != '按当前要求' else '')
+        teaching = '本轮讲法：' + mode + ('，' + pace if pace not in ('按当前要求', mode) else '')
         if len(preferences) == 5:
             preferences[0] = teaching + '。' + preferences[0]
         else:

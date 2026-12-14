@@ -47,17 +47,17 @@ python3 <study-planner>/scripts/course_delivery.py finish --root <课程记录�
 begin只记录本轮要求与相关文件原版本，不扫描无关资料（`--request-json -` 与 `finish --checkpoint-draft -` 均支持从 stdin 读入）。按对应模块保存实质内容后运行finish，由它核对并刷新索引和可见课程入口；同一run中不要再单独重建索引，以免版本混用。它核对本轮声明的真实文件、哈希及入口链接，不把旧文件存在、空目录或“已安排”当作本轮交付。缺项先由原职责补做再finish；仍有缺项就明确未完成，保留已完成教学和历史断点。笔记仍按已讲范围更新所属章节，不为过检查补造完整章节或学生回答。
 
 
-内部 `setup` request 示例（模块准备，学生无需填写；普通教学/练习不传 `sources`，且续学/切轮后带最新 `round_token`）：
+内部 `setup` 请求由模块准备。普通教学和练习无需传 `sources`，续学或切轮后带最新 `round_token`。
 
 ```json
-{"round_token":"<status或restart返回的令牌>","sources":["/绝对路径/本次给出的课程资料"],"expected":[{"path":"lessons/L01.md","kind":"lesson","freshness":"new"},{"path":"notes/chapters/C01.html","kind":"notes","freshness":"new"}]}
+{"round_token":"<status或restart返回的令牌>","sources":["/绝对路径/本次给出的课程资料"]}
 ```
 
 核心交付约束（按活动类型）：
 
 - **资料批次（`setup` / `intake`）**：`setup` 默认取 `course-home`，自动要求 `course/materials/course-map/study-plan/current` 五份核心记录；`intake` 未传 `sources` 时只取固定 `inbox/`。普通教学/练习/分析/批改不传 `sources`，不清点整门课。
 - **产物声明（`expected`）**：列出相对路径、`kind` 与 `freshness`（`new`/`changed` 拒绝旧文件充数；`reuse` 须匹配既往核验回执与来源版本）。不改变主线进度的任务可传顶层 `keep_checkpoint: true` 或对 `current.md` 标 `freshness: "unchanged"`。
-- **授课与微课（`lesson`）**：常规 `lesson` 要求实质课堂（`lessons/*.md`）与本章笔记（`notes/*.html`）；若学生明确只有 **10–15 分钟**碎片时段需暂缓正式笔记，可在 `request` 中显式传 `"allow_deferred_notes": true` 仅交付本轮课堂记录并更新断点，把正式笔记顺延到自然停顿点。
+- **授课（`lesson`）** 按[课堂记录与章末笔记](#课堂记录与章末笔记)默认只要求课堂。显式声明的笔记仍须核验。兼容 `allow_deferred_notes: false` 强制同时交付笔记，旧任务按原约定完成。
 - **出题与批改（`practice` / `feedback`）**：出新题走 `practice`（同时声明题干 `questions/prompts/*.md` 与作者解析 `questions/solutions/*.md`）；**批改已有题目或回填交互测验反馈统一走 `--activity feedback`**，在 `request` 中传 `question_refs`（支持 `questions/` 与 `quizzes/`；多份反馈通过 `expected[].question_refs`、`question_refs[].feedback_path` 或唯一文件名绑定；每份测验须独立使用一份反馈文件）。普通题按来源核对；测验反馈逐份核对完整 12 位 `quiz_version=<12位哈希>` 与绑定题号（支持独立行、行内、表格或加粗写法，忽略围栏代码与 `>` 引用块）。旧版测验传 `legacy_quiz_version`，模糊/残缺拍照卷或无版本旧卷按 `unverified_quiz_version: true` 均以 `verified_with_pending` 保留原作答为待核对记录，不归入新版题目。
 - **其他活动**：`quiz` 要求 `quizzes/*.html`；`review` 要求 `reviews/*.html`；`analysis` 要求 `exam/brief.md` 与内部依据；临时答疑走 `aside` 写 `side-notes/*.md`。
 
@@ -157,9 +157,25 @@ python3 <study-planner>/scripts/course_files.py index --root <课程记录根> -
 
 参考方法：[Superpowers交付前验证](https://github.com/obra/superpowers/blob/main/skills/verification-before-completion/SKILL.md)强调以刚执行的证据支撑完成声明；[Anthropic长任务harness](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents)区分首次初始化与增量工作。本流程采用相应方法，不引入这些项目作为运行依赖，也不以其测试代替本课程验收。
 
-## 课堂暂缓与版本核销
+## 课堂记录与章末笔记
 
-暂缓课节随成功交付进入 `deferred_notes`，回执为 `verified_with_pending`。读取 `status`，按课程映射找到所属章，在自然停顿点把缺的讲解实质合入 `notes/chapters/*.html`。用笔记生成器把对应 `lessons/*.md` 的课程相对路径、`course-study` 与准确 SHA256 放入 `sources`，在涉及的小节声明 `source_refs`，覆盖清单须把该课节实际映射到已纳入或合并的项目（未解决或省略的条目仍保留提醒），核对正文后按 notes 或 lesson 交付。不得只添加来源凑齐记录。成功交付后复查 `status`；不匹配或无关版本不会清账。历史旧版未登记的暂缓课节不自动推测。
+普通课在开讲前以当前令牌和材料声明下列 `lesson` 请求。用实际课节路径和材料 ID 或课节 `source_paths`。沿用当前 `run`，不重复启动。断点默认纳入核验。
+
+```json
+{"round_token":"<当前令牌>","material_ids":["<本课材料ID>"],"expected":[{"path":"lessons/L01-01.md","kind":"lesson","freshness":"new"}]}
+```
+
+**日常只生成聊天里的一份课。** 课堂从内容开始，开发进度另放。只有图能帮助判断时才配图，范围限于正在讲的这一步。学生明确说已看过额外材料，就从他指出的地方接。断点只记实际讲到哪里、留下了什么问题。听过和看过都不能代替独立作答。
+
+优先从当前授权的会话取得对应轮次唯一的最终回复，避免重写。若发送后才能取得，下一轮先按当前意图核对轮次与授权，再归档上次回复。未核对前保留旧正式断点。只聊不存、明确重学或撤回授权时，不取旧回复。无法取得原文时，在当前对话按实讲处继续，说明归档限制，不要求学生手工找导出路径。若学生要即时文件，可直接交付一份能独立阅读的完整课堂稿，聊天要求的推理仍要讲全。未经比对不声称逐字一致。
+
+用 `archive_lesson.py --root <活动根> --run <本次run> --reply-file <单条教学回复.md>` 保存，标准输入可用 `-`。只传一条对应的助手教学正文，禁止自行扫描宿主目录、猜测最近会话或整段导入。默认写入后即核对全文，另加 `--check` 仅比对。允许将聊天公式定界符转成 Markdown，行内式只去掉定界符内侧空白。引用块内的多行展示式须移到引用外，避免误读大于号。核对成功再更新断点并 `finish`。重试先读回，冲突时保留手改。
+
+单条归档使用新的 `lessons/L01-01.md`，后续段落沿用课节 ID 和递增段号。更新已有课节时按[版本写入约定](coordination.md#写入与恢复)合并。同课多轮用稳定课节 ID 与段落标识，读最新版本后合并，重试先查已存段落，勿重复追加。正文不包含预先编出的学生回复、未讲预告或私下推测。断点只写实讲边界、待解步骤与下一步，给出真实续学链接。正式下课再给接续信息，课堂中间的提问留给学生。临时答疑 `aside` 只写 `side-notes/`。只聊不存不启动交付。
+
+最后一课 `finish` 成功后，按计划确认章末（无章界时用计划的单元结束信号）。独立启动 `notes` 汇编该章，提前索取时按实讲范围整理。失败保留已核验课堂、断点和待补项，在本次能力范围内修复重试，不承诺回复后后台继续。
+
+延后编译的课节随成功交付进入 `deferred_notes`，回执为 `verified_with_pending`。读取 `status`，按课程映射找到所属章，把缺的讲解实质合入 `notes/chapters/*.html`。用笔记生成器把对应 `lessons/*.md` 的课程相对路径、`course-study` 与准确 SHA256 放入 `sources`，在涉及的小节声明 `source_refs`，覆盖清单须把该课节实际映射到已纳入或合并的项目（未解决或省略的条目仍保留提醒），核对正文后按 notes 或 lesson 交付。不得只添加来源凑齐记录。成功交付后复查 `status`；不匹配或无关版本不会清账。历史旧版未登记的暂缓课节不自动推测。
 
 每轮新增或更新的学生文本与网页都执行[统一输出检查](student-output.md)。历史归档原文和未改动的断点保留。页面通过只表示本轮程序检查通过，仍需查看实际渲染、数学关系与来源。
 
